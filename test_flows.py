@@ -209,7 +209,7 @@ def test_weekly_answer_is_taken_when_no_other_question_is_open(state):
     assert not mgr.is_pending(DRIVER_ID)
 
 
-# ─────────────────── молчание: напомнить, потом очистить ───────────────────
+# ─────────────────── молчание: напомнить и ждать «Да» ───────────────────
 
 class _ExpireSheets(SimpleNamespace):
     def __init__(self, passengers):
@@ -236,30 +236,41 @@ def test_two_hours_of_silence_brings_a_reminder_not_a_wipe(state):
     mgr.add_pending(DRIVER_ID, "night")
     _age(mgr, 3)
     sheets = _ExpireSheets(["A A", "B B"])
+    h, _, _ = _bot(path, sheets)
     ctx = _ctx()
-    cfg = SimpleNamespace(ADMIN_CHAT_ID=0)
 
-    asyncio.run(weekly.expire_unanswered(ctx.bot, sheets, mgr, cfg))
+    asyncio.run(h.weekly_reminder_job(ctx))
 
     assert sheets.writes == [], "через 2 часа список не трогаем"
     assert mgr.is_pending(DRIVER_ID)
     assert [chat for chat, _ in ctx.sent] == [DRIVER_ID], "напоминание водителю"
 
-    asyncio.run(weekly.expire_unanswered(ctx.bot, sheets, mgr, cfg))
+    asyncio.run(h.weekly_reminder_job(ctx))
     assert len(ctx.sent) == 1, "напоминание одно, а не каждые 15 минут"
 
 
-def test_a_day_of_silence_clears_the_list(state):
+def test_silence_never_clears_the_list_the_bot_waits_for_yes(state):
+    """24.11 Habibullo Mahmudjoni дважды терял пассажиров: не ответил за сутки,
+    список очищался, а «✅ Да», нажатое через полтора дня, бот уже не понимал.
+    Решение пользователя: бот дожидается ответа и сам список не чистит."""
     path, mgr = state
     mgr.add_pending(DRIVER_ID, "night")
-    _age(mgr, 25)
+    _age(mgr, 6 * 24)
     sheets = _ExpireSheets(["A A", "B B"])
+    sheets.get_driver = lambda tg: DRIVER
+    h, replies, _ = _bot(path, sheets)
     ctx = _ctx()
 
-    asyncio.run(weekly.expire_unanswered(ctx.bot, sheets, mgr, SimpleNamespace(ADMIN_CHAT_ID=0)))
+    asyncio.run(h.weekly_reminder_job(ctx))
 
-    assert sheets.writes == [[]]
+    assert sheets.writes == [] and sheets.cleared == [], "список на месте"
+    assert mgr.is_pending(DRIVER_ID), "проверка ждёт ответа"
+
+    asyncio.run(h.weekly_answer(_update("✅ Да"), ctx))
+
     assert not mgr.is_pending(DRIVER_ID)
+    assert replies[-1][0] == t("weekly.yes_answer", tg_id=DRIVER_ID)
+    assert sheets.writes == [], "«Да» оставляет список как есть"
 
 
 # ─────────────────────── регистрация водителя ───────────────────────

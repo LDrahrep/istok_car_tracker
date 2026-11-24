@@ -145,15 +145,14 @@ STRINGS = {
     "my_record.passengers": "👥 Yoʻlovchilar:\n{passengers}",
 
     # ===== Weekly check =====
-    "weekly.greeting": "📅 Yoʻlovchilar roʻyxatini tekshirish\n\nHozir roʻyxatda:\n{passengers}\n\nNima qilish kerak:\n1. Hammasi toʻgʻri — \"✅ Ha\" tugmasini bosing.\n2. Nimadir oʻzgardi — \"❌ Yoʻq\" tugmasini bosing. Menyu chiqadi, unda \"🧑\u200d🤝\u200d🧑 Yoʻlovchini oʻchirish\" va \"👥 Yoʻlovchi qoʻshish\" tugmalari boʻladi.\n\n⏰ Iltimos, 24 soat ichida javob bering — javob boʻlmasa, roʻyxat tozalanadi.",
+    "weekly.greeting": "📅 Yoʻlovchilar roʻyxatini tekshirish\n\nHozir roʻyxatda:\n{passengers}\n\nNima qilish kerak:\n1. Hammasi toʻgʻri — \"✅ Ha\" tugmasini bosing.\n2. Nimadir oʻzgardi — \"❌ Yoʻq\" tugmasini bosing. Menyu chiqadi, unda \"🧑\u200d🤝\u200d🧑 Yoʻlovchini oʻchirish\" va \"👥 Yoʻlovchi qoʻshish\" tugmalari boʻladi.\n\n⏰ Iltimos, javob bering — shunda roʻyxat toʻgʻri ekanini bilamiz.",
     "weekly.no_passengers": "Yoʻlovchilar yoʻq",
     "weekly.yes_answer": '✅ Rahmat! Roʻyxat oʻzgarishsiz qoldi.',
     "weekly.no_answer": 'Mayli, hozircha roʻyxatga tegmayman.\n\nNima qilish kerak:\n1. Endi bormaydiganlarni olib tashlang — "{remove_button}".\n2. Yangilarini qoʻshing — "{add_button}".',
     "weekly.unclear": '🤔 Tushunmadim.\n1. Roʻyxat toʻgʻri — "✅ Ha" tugmasini bosing.\n2. Nimadir oʻzgardi — "❌ Yoʻq" tugmasini bosing va roʻyxatni tuzating.',
     "weekly.error": f"❌ Tozalashda xatolik. {_ADMIN}-ga yozing.",
     "weekly.expired_deleted": "⏰ Haftalik tekshiruvga 2 soat ichida javob bermadingiz.\nMaʼlumotlaringiz oʻchirildi. Tiklash uchun \"🚗 Haydovchi boʻlish\" tugmasini bosing.",
-    "weekly.expired_cleared": "⏰ Tekshiruvga 24 soat ichida javob boʻlmadi, shuning uchun yoʻlovchilar roʻyxati tozalandi. Haydovchi maʼlumotlaringiz (mashina, raqam) saqlanib qoldi.\n\nNima qilish kerak:\n1. /start deb yozing — menyu chiqadi.\n2. \"👥 Yoʻlovchi qoʻshish\" tugmasini bosing.\n3. Hozir olib boradigan odamlaringizni yozing.",
-    "weekly.reminder": "⏰ Eslatma: roʻyxat tekshiruviga hali javob yoʻq.\n\nHozir roʻyxatda:\n{passengers}\n\nNima qilish kerak:\n1. Hammasi toʻgʻri — \"✅ Ha\" tugmasini bosing.\n2. Nimadir oʻzgardi — \"❌ Yoʻq\" tugmasini bosing. Menyu chiqadi, unda \"🧑\u200d🤝\u200d🧑 Yoʻlovchini oʻchirish\" va \"👥 Yoʻlovchi qoʻshish\" tugmalari boʻladi.\n\nAgar javob bermasangiz, taxminan 22 soatdan keyin roʻyxat tozalanadi.",
+    "weekly.reminder": "⏰ Eslatma: roʻyxat tekshiruviga hali javob yoʻq.\n\nHozir roʻyxatda:\n{passengers}\n\nNima qilish kerak:\n1. Hammasi toʻgʻri — \"✅ Ha\" tugmasini bosing.\n2. Nimadir oʻzgardi — \"❌ Yoʻq\" tugmasini bosing. Menyu chiqadi, unda \"🧑\u200d🤝\u200d🧑 Yoʻlovchini oʻchirish\" va \"👥 Yoʻlovchi qoʻshish\" tugmalari boʻladi.",
 
     # ===== Admin =====
     "admin.not_authorized": "⛔ Bu buyruq faqat administratorlar uchun.",

@@ -138,14 +138,13 @@ STRINGS = {
     "my_record.passengers": "👥 Passengers:\n{passengers}",
 
     # ===== Weekly check =====
-    "weekly.greeting": "📅 Passenger list check\n\nCurrently listed:\n{passengers}\n\nWhat to do:\n1. All correct — tap \"✅ Yes\".\n2. Something changed — tap \"❌ No\". The menu will appear with the \"🧑\u200d🤝\u200d🧑 Remove passenger\" and \"👥 Add passengers\" buttons.\n\n⏰ Please answer within 24 hours, or the list will be cleared.",
+    "weekly.greeting": "📅 Passenger list check\n\nCurrently listed:\n{passengers}\n\nWhat to do:\n1. All correct — tap \"✅ Yes\".\n2. Something changed — tap \"❌ No\". The menu will appear with the \"🧑\u200d🤝\u200d🧑 Remove passenger\" and \"👥 Add passengers\" buttons.\n\n⏰ Please answer — that way we know the list is right.",
     "weekly.no_passengers": "No passengers",
     "weekly.yes_answer": "✅ Thanks! The list stays as it is.",
     "weekly.no_answer": "OK, I won't change the list for now.\n\nWhat to do:\n1. Remove people who no longer ride — \"{remove_button}\".\n2. Add new ones — \"{add_button}\".",
     "weekly.unclear": "🤔 Didn't catch that.\n1. The list is correct — tap \"✅ Yes\".\n2. Something changed — tap \"❌ No\" and fix the list.",
     "weekly.error": f"❌ Couldn't clear the list. Message {_ADMIN}.",    "weekly.expired_deleted": "⏰ You didn't answer the weekly list check within 2 hours.\nYour record has been deleted. To restore it, tap \"🚗 Become a driver\".",
-    "weekly.expired_cleared": "⏰ You didn't answer the list check within 24 hours, so your passenger list was cleared. Your driver record (car, license plate) is still saved.\n\nWhat to do:\n1. Type /start to open the menu.\n2. Tap \"👥 Add passengers\".\n3. Enter the people you drive now.",
-    "weekly.reminder": "⏰ Reminder: you haven't answered the list check yet.\n\nCurrently listed:\n{passengers}\n\nWhat to do:\n1. All correct — tap \"✅ Yes\".\n2. Something changed — tap \"❌ No\". The menu will appear with the \"🧑\u200d🤝\u200d🧑 Remove passenger\" and \"👥 Add passengers\" buttons.\n\nIf you don't answer, the list will be cleared in about 22 hours.",
+    "weekly.reminder": "⏰ Reminder: you haven't answered the list check yet.\n\nCurrently listed:\n{passengers}\n\nWhat to do:\n1. All correct — tap \"✅ Yes\".\n2. Something changed — tap \"❌ No\". The menu will appear with the \"🧑\u200d🤝\u200d🧑 Remove passenger\" and \"👥 Add passengers\" buttons.",
 
     # ===== Admin =====
     "admin.not_authorized": "⛔ This command is for administrators only.",

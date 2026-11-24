@@ -1517,18 +1517,18 @@ class BotHandlers:
             reply_markup=self.kb_main(uid),
         )
 
-    async def expire_job(self, context: ContextTypes.DEFAULT_TYPE):
-        """Периодически удаляет водителей, не ответивших на weekly check за 2 часа.
+    async def weekly_reminder_job(self, context: ContextTypes.DEFAULT_TYPE):
+        """Раз в 15 минут: одно напоминание тем, кто молчит на проверке дольше 2 часов.
 
-        Запускается через JobQueue каждые 15 минут. Видит тот же bot_state.json,
-        что и weekly_answer handler, поэтому pending corrections синхронизированы.
+        Список без ответа не чистится — бот ждёт «Да» (решение 24.11: Habibullo
+        Mahmudjoni дважды терял пассажиров, а его позднее «Да» бот уже не понимал).
         """
-        from weekly import expire_unanswered
+        from weekly import remind_unanswered
         state = get_state_manager(self.config.STATE_FILE)
         try:
-            await expire_unanswered(context.bot, self.sheets, state, self.config)
+            await remind_unanswered(context.bot, self.sheets, state, self.config)
         except Exception as e:
-            logger.error("expire_job failed: %s", e)
+            logger.error("weekly_reminder_job failed: %s", e)
 
     # ======================================================
     # Report (admin only)

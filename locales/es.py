@@ -145,15 +145,14 @@ STRINGS = {
     "my_record.passengers": "👥 Pasajeros:\n{passengers}",
 
     # ===== Weekly check =====
-    "weekly.greeting": "📅 Revisión de la lista de pasajeros\n\nAhora tienes en tu lista:\n{passengers}\n\nQué hacer:\n1. Todo correcto: toca \"✅ Sí\".\n2. Algo cambió: toca \"❌ No\". Aparecerá el menú con los botones \"🧑\u200d🤝\u200d🧑 Quitar pasajero\" y \"👥 Agregar pasajeros\".\n\n⏰ Tienes 24 horas para responder. Si no respondes, la lista se borrará.",
+    "weekly.greeting": "📅 Revisión de la lista de pasajeros\n\nAhora tienes en tu lista:\n{passengers}\n\nQué hacer:\n1. Todo correcto: toca \"✅ Sí\".\n2. Algo cambió: toca \"❌ No\". Aparecerá el menú con los botones \"🧑\u200d🤝\u200d🧑 Quitar pasajero\" y \"👥 Agregar pasajeros\".\n\n⏰ Por favor, responde: así sabremos que la lista está bien.",
     "weekly.no_passengers": "Sin pasajeros",
     "weekly.yes_answer": '✅ ¡Gracias! La lista se queda como está.',
     "weekly.no_answer": "Está bien, por ahora no toco la lista.\n\nQué hacer:\n1. Quita a quienes ya no van contigo: \"{remove_button}\".\n2. Agrega a los nuevos: \"{add_button}\".",
     "weekly.unclear": '🤔 No entendí.\n1. La lista está bien: toca "✅ Sí".\n2. Algo cambió: toca "❌ No" y corrige la lista.',
     "weekly.error": f"❌ Error al borrar. Escribe a {_ADMIN}.",
     "weekly.expired_deleted": "⏰ No respondiste a la revisión semanal en 2 horas.\nTus datos se borraron. Para recuperarlos, toca \"🚗 Ser conductor\".",
-    "weekly.expired_cleared": "⏰ No respondiste a la revisión en 24 horas, así que tu lista de pasajeros se borró. Tus datos de conductor (auto, placas) se conservan.\n\nQué hacer:\n1. Escribe /start para que aparezca el menú.\n2. Toca \"👥 Agregar pasajeros\".\n3. Escribe los nombres de las personas que llevas ahora.",
-    "weekly.reminder": "⏰ Recordatorio: aún no respondiste a la revisión de la lista.\n\nAhora tienes en tu lista:\n{passengers}\n\nQué hacer:\n1. Todo correcto: toca \"✅ Sí\".\n2. Algo cambió: toca \"❌ No\". Aparecerá el menú con los botones \"🧑\u200d🤝\u200d🧑 Quitar pasajero\" y \"👥 Agregar pasajeros\".\n\nSi no respondes, la lista se borrará en unas 22 horas.",
+    "weekly.reminder": "⏰ Recordatorio: aún no respondiste a la revisión de la lista.\n\nAhora tienes en tu lista:\n{passengers}\n\nQué hacer:\n1. Todo correcto: toca \"✅ Sí\".\n2. Algo cambió: toca \"❌ No\". Aparecerá el menú con los botones \"🧑\u200d🤝\u200d🧑 Quitar pasajero\" y \"👥 Agregar pasajeros\".",
 
     # ===== Admin =====
     "admin.not_authorized": "⛔ Este comando es solo para administradores.",

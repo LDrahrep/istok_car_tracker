@@ -203,7 +203,7 @@ def build_app():
     # Иначе «Да» достаётся залипшему состоянию диалога (например
     # ST_ADD_PASSENGERS) и уходит в add_passengers_input как ИМЯ пассажира:
     # водитель видит «Никого не удалось добавить», проверка остаётся
-    # неотвеченной, и через 2 часа expire_job стирает ему весь список
+    # неотвеченной, и раньше через сутки бот стирал ему весь список
     # пассажиров. Так терялись карпулы целыми неделями.
     weekly_yes_no_filter = _WeeklyYesNoFilter(config.STATE_FILE)
 
@@ -373,10 +373,10 @@ def build_app():
     app.add_handler(MessageHandler(filters.ALL, handlers.unknown))
 
     app.job_queue.run_repeating(
-        handlers.expire_job,
+        handlers.weekly_reminder_job,
         interval=15 * 60,
         first=60,
-        name="expire_unanswered_weekly_checks",
+        name="remind_unanswered_weekly_checks",
     )
 
     # Параллельный захват снапшотов в Postgres.

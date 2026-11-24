@@ -91,10 +91,12 @@ NOT_FOUND_ERRORS = (
 )
 
 
-def test_cleared_list_message_explains_how_to_get_the_menu_back():
-    """Сообщение уходит без клавиатуры, на экране остаются старые «Да/Нет»."""
+def test_weekly_check_does_not_threaten_to_clear_the_list():
+    """С 24.11 бот без ответа список не чистит — и не пугает этим водителя."""
+    word = {"ru": "очист", "en": "clear", "es": "borrar", "tg": "тоза", "uz": "tozalan"}
     for name, loc in ALL_LOCALES:
-        assert "/start" in loc.STRINGS["weekly.expired_cleared"], name
+        for key in ("weekly.greeting", "weekly.reminder"):
+            assert word[name] not in loc.STRINGS[key].lower(), f"{name}: {key}"
 
 
 def test_input_prompts_say_to_type_in_english():
@@ -129,7 +131,6 @@ def test_instructions_name_buttons_that_exist():
         "weekly.greeting": ("btn.yes", "btn.no", "btn.remove_passenger", "btn.add_passengers"),
         "weekly.reminder": ("btn.yes", "btn.no", "btn.remove_passenger", "btn.add_passengers"),
         "weekly.unclear": ("btn.yes", "btn.no"),
-        "weekly.expired_cleared": ("btn.add_passengers",),
         "driver.ask_phone": ("btn.skip",),
         "driver.already_registered": ("btn.stop_being_driver",),
         "start.greeting": ("btn.help",),

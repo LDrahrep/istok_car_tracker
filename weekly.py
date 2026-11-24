@@ -5,7 +5,9 @@ Cron-скрипт для еженедельной рассылки.
   python weekly.py --shift day
   python weekly.py --shift night
   python weekly.py --shift all
-  python weekly.py --expire          # Удалить водителей, не ответивших за 2 часа
+
+Без ответа список не чистится: бот ждёт «Да» и один раз напоминает
+(remind_unanswered, его запускает бот каждые 15 минут).
 """
 from __future__ import annotations
 
@@ -157,7 +159,6 @@ async def run(shift_arg: str):
 # Раньше список стирался уже через 2 часа: ночную смену спрашивали днём,
 # водитель спал, его пассажиры освобождались и уходили к другим водителям.
 REMIND_AFTER_SECONDS = 2 * 60 * 60
-EXPIRE_TIMEOUT_SECONDS = 24 * 60 * 60
 
 
 async def remind_unanswered(bot, sheets, state, config):
@@ -187,105 +188,6 @@ async def remind_unanswered(bot, sheets, state, config):
         await asyncio.sleep(0.1)
 
 
-async def expire_unanswered(bot, sheets, state, config):
-    """Не ответил на weekly check за сутки → чистим ТОЛЬКО его пассажиров.
-
-    Через 2 часа молчания сначала приходит напоминание (remind_unanswered).
-    Запись водителя (машина, город, номера) НЕ удаляется — обнуляется лишь его
-    список пассажиров, а Rides with пассажиров сбрасывается.
-    """
-    expired = state.get_expired(EXPIRE_TIMEOUT_SECONDS)
-    if not expired:
-        logger.info("expire: no expired pending confirmations")
-        await remind_unanswered(bot, sheets, state, config)
-        return
-
-    logger.info(f"expire: found {len(expired)} unanswered drivers")
-
-    removed = 0
-    failed = 0
-
-    for tg_id, shift in expired:
-        try:
-            dp = sheets.get_driver_passengers(tg_id)
-            old_passengers = list(dp.passengers) if dp else []
-
-            if dp and old_passengers:
-                # Пишем ДО очистки: 4 октября так стёрло 63 списка и 115
-                # пассажиров, и восстанавливать пришлось раскопками по
-                # посуточным снимкам. Журнал делает это одной командой.
-                from db import store
-
-                store.log_event(
-                    actor=f"bot:{tg_id}", action="weekly_clear",
-                    subject=dp.driver_name or str(tg_id),
-                    details={"telegram_id": tg_id, "shift": shift,
-                             "passengers": old_passengers},
-                )
-                dp.passengers = []
-                try:
-                    sheets.upsert_driver_passengers(dp)
-                    sheets.clear_rides_with(names=set(old_passengers))
-                except Exception as e:
-                    # Откат: восстанавливаем список пассажиров
-                    try:
-                        dp.passengers = old_passengers
-                        sheets.upsert_driver_passengers(dp)
-                    except Exception:
-                        pass
-                    raise e
-
-            state.remove_pending(tg_id)
-            removed += 1
-
-            try:
-                await bot.send_message(
-                    chat_id=tg_id,
-                    text=t("weekly.expired_cleared", tg_id=tg_id),
-                )
-            except Exception:
-                pass
-
-            if config.ADMIN_CHAT_ID:
-                try:
-                    await bot.send_message(
-                        chat_id=config.ADMIN_CHAT_ID,
-                        text=(
-                            f"⏰ Expire (сутки без ответа): очищены пассажиры водителя tg_id={tg_id} "
-                            f"shift={shift} было={len(old_passengers)} (водитель сохранён)"
-                        ),
-                    )
-                except Exception:
-                    pass
-        except Exception as e:
-            failed += 1
-            logger.error(f"expire: failed for tg_id={tg_id}: {e}")
-            if config.ADMIN_CHAT_ID:
-                try:
-                    await bot.send_message(
-                        chat_id=config.ADMIN_CHAT_ID,
-                        text=f"⚠️ Expire failed for tg_id={tg_id}: {str(e)[:500]}",
-                    )
-                except Exception:
-                    pass
-
-        await asyncio.sleep(0.1)
-
-    logger.info(f"expire: removed={removed} failed={failed}")
-    await remind_unanswered(bot, sheets, state, config)
-
-
-async def run_expire():
-    config = Config()
-    if not config.TELEGRAM_BOT_TOKEN:
-        logger.error("TELEGRAM_BOT_TOKEN not set")
-        sys.exit(1)
-    sheets = SheetManager(config)
-    state = get_state_manager(config.STATE_FILE)
-    bot = telegram.Bot(token=config.TELEGRAM_BOT_TOKEN)
-    await expire_unanswered(bot, sheets, state, config)
-
-
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument(
@@ -294,16 +196,8 @@ def main():
         default="all",
         help="Какую смену рассылать (day/night/all)",
     )
-    parser.add_argument(
-        "--expire",
-        action="store_true",
-        help="Очистить списки водителей, не ответивших на weekly check за сутки",
-    )
     args = parser.parse_args()
-    if args.expire:
-        asyncio.run(run_expire())
-    else:
-        asyncio.run(run(args.shift))
+    asyncio.run(run(args.shift))
 
 
 if __name__ == "__main__":
