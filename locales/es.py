@@ -24,6 +24,8 @@ STRINGS = {
     'leave.not_employee': f'No encontré a ese empleado en la lista.\n\nRevisa cómo está escrito o escribe a {_ADMIN}.',
     'leave.not_in_carpool': "No tienes conductor asignado: no hay nada que desvincular.\n\nSi alguien debe llevarte, pídele que te agregue en el bot.",
     'leave.confirm': 'Ahora vas con {driver}.\n\n¿Quieres desvincularte?',
+    'leave.confirm_guess': '¿Eres {name}? Ahora vas con {driver}.\n\n¿Quieres desvincularte?\n\nSi no eres {name}, toca «{no}» y escribe tu nombre.',
+    'leave.typed_driver': '{name} es conductor. Escribe tu propio nombre y apellido, como en la hoja de asistencia.\n\nEjemplo: Juan Perez',
     'leave.done': 'Listo, ya no vas con {driver}.\n\nAhora cualquier otro conductor puede agregarte a su auto.',
     'leave.cancelled': 'No cambió nada: sigues con {driver}.',
     'leave.driver_notice': 'ℹ️ {passenger} se desvinculó y ya no va contigo.\n\n{remaining}\n\nSi es un error, vuelve a agregar a esa persona con "{button}".',

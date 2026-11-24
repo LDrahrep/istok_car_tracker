@@ -24,6 +24,8 @@ STRINGS = {
     'leave.not_employee': f"Bu xodimni roʻyxatdan topmadim.\n\nYozilishini tekshiring yoki {_ADMIN}-ga yozing.",
     'leave.not_in_carpool': "Siz hech qaysi haydovchining roʻyxatida yoʻqsiz, shuning uchun chiqish shart emas.\n\nAgar kimdir sizni olib borishi kerak boʻlsa, undan sizni bot orqali qoʻshishini soʻrang.",
     'leave.confirm': "Hozir siz {driver} bilan borasiz.\n\nUning roʻyxatidan chiqmoqchimisiz?",
+    'leave.confirm_guess': 'Bu sizmi: {name}? Hozir siz {driver} bilan borasiz.\n\nUning roʻyxatidan chiqmoqchimisiz?\n\nAgar siz {name} boʻlmasangiz, «{no}» tugmasini bosing va ismingizni yozing.',
+    'leave.typed_driver': '{name} — haydovchi. Oʻz ism va familiyangizni tabeldagidek yozing.\n\nMisol: Ali Valiyev',
     'leave.done': 'Tayyor — endi siz {driver} bilan bormaysiz.\n\nEndi boshqa haydovchi sizni oʻz mashinasiga qoʻsha oladi.',
     'leave.cancelled': 'Hech narsa oʻzgarmadi — siz hali ham {driver} bilan borasiz.',
     'leave.driver_notice': "ℹ️ {passenger} roʻyxatingizdan chiqdi va endi siz bilan bormaydi.\n\n{remaining}\n\nAgar bu xato boʻlsa, uni \"{button}\" orqali qayta qoʻshing.",

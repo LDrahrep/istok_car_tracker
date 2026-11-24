@@ -24,7 +24,7 @@ DEFAULT_LANG = "ru"
 # ключе и дописывается ко всему, что просит ввод, и к ошибкам «не нашёл».
 _ENDS_WITH_ENGLISH_HINT = (
     "driver.enter_name", "driver.enter_car", "driver.enter_plates",
-    "driver.ask_city", "passengers.enter", "leave.ask_name",
+    "driver.ask_city", "passengers.enter", "leave.ask_name", "leave.typed_driver",
     "search.ask_name", "search.ask_city",
     "driver.name_not_in_employees", "driver.name_suggestions",
     "leave.not_employee", "search.not_employee",

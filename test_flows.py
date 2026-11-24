@@ -606,3 +606,104 @@ def test_name_confirmation_shows_the_shift_in_the_readers_language(state):
 
     assert t("shift.night", lang="es") in replies[-1][0]
     assert "Night" not in replies[-1][0]
+
+
+# ─────────────── «Я больше не еду с водителем»: имя водителя и имя из Telegram ───────────────
+# 24.11 Shohrukh Alikhonzoda на «напиши своё имя» ввёл имя своего водителя и
+# получил «откреплять нечего»: диалог закрылся без объяснения. Подписан в
+# Telegram он ровно как в табеле — бот мог узнать его сам.
+
+PASSENGER_ID = 444
+HIS_DRIVER = Driver(name="Makhmudzhon Mirzoev", tg_id=OTHER_DRIVER, shift="Day")
+
+
+def _leave_sheets(employees, carpools, drivers):
+    """employees: имя→Employee; carpools: имя пассажира→(tg, водитель); drivers: имя→Driver."""
+    return _Sheets(
+        get_employee_by_name=lambda name: employees.get(name),
+        find_driver_for_passenger=lambda name: carpools.get(name),
+        get_driver_by_name=lambda name: drivers.get(name),
+    )
+
+
+def _named_update(text, full_name, uid=PASSENGER_ID):
+    return SimpleNamespace(
+        effective_user=SimpleNamespace(id=uid, username="u", full_name=full_name),
+        effective_message=SimpleNamespace(text=text),
+    )
+
+
+def test_leave_typed_driver_name_explains_and_waits_for_own_name(state):
+    path, _ = state
+    sheets = _leave_sheets({"Makhmudzhon Mirzoev": Employee(name="Makhmudzhon Mirzoev")}, {},
+                           {"Makhmudzhon Mirzoev": HIS_DRIVER})
+    h, replies, _ = _bot(path, sheets)
+
+    nxt = asyncio.run(h.leave_carpool_name(_update("Makhmudzhon Mirzoev", uid=PASSENGER_ID), _ctx()))
+
+    assert nxt == H.ST_LEAVE_NAME, "диалог ждёт его собственное имя, а не закрывается"
+    assert replies[-1][0] == t("leave.typed_driver", tg_id=PASSENGER_ID, name="Makhmudzhon Mirzoev")
+
+
+def test_leave_driver_typing_own_name_still_hears_nothing_to_unlink(state):
+    """Водитель, который сам нажал кнопку и ввёл своё имя, — это не ошибка ввода."""
+    path, _ = state
+    me = Driver(name="Makhmudzhon Mirzoev", tg_id=PASSENGER_ID, shift="Day")
+    sheets = _leave_sheets({"Makhmudzhon Mirzoev": Employee(name="Makhmudzhon Mirzoev")}, {},
+                           {"Makhmudzhon Mirzoev": me})
+    h, replies, _ = _bot(path, sheets)
+
+    nxt = asyncio.run(h.leave_carpool_name(_update("Makhmudzhon Mirzoev", uid=PASSENGER_ID), _ctx()))
+
+    assert nxt == H.ConversationHandler.END
+    assert replies[-1][0] == t("leave.not_in_carpool", tg_id=PASSENGER_ID)
+
+
+def test_leave_unknown_name_lets_type_again(state):
+    path, _ = state
+    h, replies, _ = _bot(path, _leave_sheets({}, {}, {}))
+
+    nxt = asyncio.run(h.leave_carpool_name(_update("Shohruh Alikhonzod", uid=PASSENGER_ID), _ctx()))
+
+    assert nxt == H.ST_LEAVE_NAME, "опечатку можно исправить, не начиная заново"
+    assert replies[-1][0] == t("leave.not_employee", tg_id=PASSENGER_ID)
+
+
+def test_leave_start_recognizes_passenger_by_telegram_name(state):
+    path, _ = state
+    sheets = _leave_sheets({"Shohrukh Alikhonzoda": Employee(name="Shohrukh Alikhonzoda")},
+                           {"Shohrukh Alikhonzoda": (OTHER_DRIVER, "Makhmudzhon Mirzoev")}, {})
+    h, replies, _ = _bot(path, sheets)
+    ctx = _ctx()
+
+    nxt = asyncio.run(h.leave_carpool_start(_named_update("🚶", "Shohrukh Alikhonzoda"), ctx))
+
+    assert nxt == H.ST_LEAVE_CONFIRM
+    assert replies[-1][0] == t("leave.confirm_guess", tg_id=PASSENGER_ID, name="Shohrukh Alikhonzoda",
+                               driver="Makhmudzhon Mirzoev", no=H.button("btn.no", PASSENGER_ID))
+    assert ctx.user_data["leave_name"] == "Shohrukh Alikhonzoda"
+    assert ctx.user_data["leave_driver_tgid"] == OTHER_DRIVER
+
+
+def test_leave_wrong_guess_no_asks_for_name_instead_of_cancelling(state):
+    path, _ = state
+    h, replies, _ = _bot(path, _leave_sheets({}, {}, {}))
+    ctx = _ctx()
+    ctx.user_data.update(leave_name="Shohrukh Alikhonzoda", leave_driver_tgid=OTHER_DRIVER,
+                         leave_driver_name="Makhmudzhon Mirzoev", leave_guess=True)
+
+    nxt = asyncio.run(h.leave_carpool_confirm(_update("Нет", uid=PASSENGER_ID), ctx))
+
+    assert nxt == H.ST_LEAVE_NAME
+    assert replies[-1][0] == t("leave.ask_name", tg_id=PASSENGER_ID)
+    assert "leave_name" not in ctx.user_data and "leave_guess" not in ctx.user_data
+
+
+def test_leave_start_without_telegram_match_asks_name(state):
+    path, _ = state
+    h, replies, _ = _bot(path, _leave_sheets({}, {}, {}))
+
+    nxt = asyncio.run(h.leave_carpool_start(_named_update("🚶", "Shohrukh"), _ctx()))
+
+    assert nxt == H.ST_LEAVE_NAME
+    assert replies[-1][0] == t("leave.ask_name", tg_id=PASSENGER_ID)

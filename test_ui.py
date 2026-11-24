@@ -81,7 +81,7 @@ def test_tajik_is_not_left_in_russian():
 # Кнопки могут быть на любом языке, вводить — только по-английски.
 ASKS_FOR_INPUT = (
     "driver.enter_name", "driver.enter_car", "driver.enter_plates",
-    "driver.ask_city", "passengers.enter", "leave.ask_name",
+    "driver.ask_city", "passengers.enter", "leave.ask_name", "leave.typed_driver",
     "search.ask_name", "search.ask_city",
 )
 NOT_FOUND_ERRORS = (

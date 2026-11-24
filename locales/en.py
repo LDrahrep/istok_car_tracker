@@ -21,6 +21,8 @@ STRINGS = {
     'leave.ask_name': "Type your first and last name — I'll find who you're assigned to.\n\nExample: Ivan Ivanov",
     'leave.not_employee': f"I couldn't find that employee on the list.\n\nCheck the spelling or message {_ADMIN}.",    'leave.not_in_carpool': "You're not assigned to any driver, so there's nothing to change.\n\nIf someone should be driving you, ask them to add you through the bot.",
     'leave.confirm': "You currently ride with {driver}.\n\nLeave this carpool?",
+    'leave.confirm_guess': 'Are you {name}? You currently ride with {driver}.\n\nLeave this carpool?\n\nIf you are not {name}, tap “{no}” and type your name.',
+    'leave.typed_driver': '{name} is a driver. Type your own first and last name, as on the timesheet.\n\nExample: Ivan Ivanov',
     'leave.done': "Done — you're no longer assigned to {driver}.\n\nAny other driver can now add you to their car.",
     'leave.cancelled': 'Nothing changed — you still ride with {driver}.',
     'leave.driver_notice': "ℹ️ {passenger} left your carpool and no longer rides with you.\n\n{remaining}\n\nIf that's a mistake, add them back via \"{button}\".",

@@ -2839,8 +2839,34 @@ class BotHandlers:
 
     async def leave_carpool_start(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         uid = update.effective_user.id
+        context.user_data.pop("leave_guess", None)
+        # Пассажир, подписанный в Telegram как в табеле, ничего не вводит:
+        # 24.11 Shohrukh Alikhonzoda на «напиши своё имя» ввёл имя водителя.
+        # Совпадение только точное (как в get_employee_by_name), поэтому
+        # половина имени чужого человека не зацепит.
+        full = (getattr(update.effective_user, "full_name", "") or "").strip()
+        if full:
+            try:
+                emp = await asyncio.to_thread(self.sheets.get_employee_by_name, full)
+                found = (await asyncio.to_thread(self.sheets.find_driver_for_passenger, emp.name)
+                         if emp is not None and emp.name else None)
+            except Exception:
+                logger.exception("leave_carpool_start: поиск по имени из Telegram")
+                found = None
+            if found:
+                driver_tgid, driver_name = found
+                context.user_data.update(leave_name=emp.name, leave_driver_tgid=driver_tgid,
+                                         leave_driver_name=driver_name, leave_guess=True)
+                self._ask_own_yes_no(context, "leave")
+                await self._reply(update, self._leave_guess_text(uid, emp.name, driver_name),
+                                  reply_markup=self.kb_yes_no(uid))
+                return ST_LEAVE_CONFIRM
         await self._reply(update, t("leave.ask_name", tg_id=uid))
         return ST_LEAVE_NAME
+
+    def _leave_guess_text(self, uid: int, name: str, driver_name: str) -> str:
+        return t("leave.confirm_guess", tg_id=uid, name=name, driver=driver_name,
+                 no=button("btn.no", uid))
 
     async def leave_carpool_name(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         uid = update.effective_user.id
@@ -2848,17 +2874,25 @@ class BotHandlers:
 
         emp = await asyncio.to_thread(self.sheets.get_employee_by_name, raw)
         if emp is None or not emp.name:
+            # Опечатку исправляют сразу, не начиная с кнопки заново.
             await self._reply(update, t("leave.not_employee", tg_id=uid),
                               reply_markup=self.kb_main(uid))
-            return ConversationHandler.END
+            return ST_LEAVE_NAME
 
         found = await asyncio.to_thread(self.sheets.find_driver_for_passenger, emp.name)
         if not found:
+            # Ввели имя чужого водителя (24.11): объясняем и ждём своё имя.
+            # Водитель, который ввёл своё же имя, ошибки не сделал.
+            drv = await asyncio.to_thread(self.sheets.get_driver_by_name, emp.name)
+            if drv is not None and int(drv.tg_id or 0) != int(uid):
+                await self._reply(update, t("leave.typed_driver", tg_id=uid, name=emp.name))
+                return ST_LEAVE_NAME
             await self._reply(update, t("leave.not_in_carpool", tg_id=uid),
                               reply_markup=self.kb_main(uid))
             return ConversationHandler.END
 
         driver_tgid, driver_name = found
+        context.user_data.pop("leave_guess", None)
         context.user_data["leave_name"] = emp.name
         context.user_data["leave_driver_tgid"] = driver_tgid
         context.user_data["leave_driver_name"] = driver_name
@@ -2883,13 +2917,22 @@ class BotHandlers:
         intent = parse_yes_no_intent(update.effective_message.text or "")
         if intent != "unclear":
             self._close_own_yes_no(context)
+        guess = bool(context.user_data.get("leave_guess"))
         if intent == "unclear":
             await self._reply(
                 update,
-                t("leave.confirm", tg_id=uid, driver=driver_name),
+                self._leave_guess_text(uid, name, driver_name) if guess
+                else t("leave.confirm", tg_id=uid, driver=driver_name),
                 reply_markup=self.kb_yes_no(uid),
             )
             return ST_LEAVE_CONFIRM
+        if intent == "no" and guess:
+            # «Нет» на догадку по имени из Telegram может значить «это не я»:
+            # не отменяем, а спрашиваем имя, как раньше.
+            for key in ("leave_name", "leave_driver_tgid", "leave_driver_name", "leave_guess"):
+                context.user_data.pop(key, None)
+            await self._reply(update, t("leave.ask_name", tg_id=uid))
+            return ST_LEAVE_NAME
         if intent == "no":
             context.user_data.clear()
             await self._reply(update, t("leave.cancelled", tg_id=uid, driver=driver_name),
