@@ -119,6 +119,7 @@ STRINGS = {
     "validate.nobody_added_details": 'Почему:\n{details}',
     "passenger_warning.already_yours": "• {name}: уже в твоём списке.",
     "passenger_warning.is_active_driver": "• {name}: это водитель со своими пассажирами, поэтому добавить нельзя.",
+    "passenger_warning.blocked": f"• {{name}}: без разрешения добавить нельзя. Если этот человек правда ездит с тобой — напиши {_ADMIN}.",
     "passenger_warning.too_many": "• Максимум 4 пассажира — лишних не добавлю.",
 
     # ===== Remove passenger =====

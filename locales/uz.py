@@ -126,6 +126,7 @@ STRINGS = {
     "validate.nobody_added_details": 'Sababi:\n{details}',
     "passenger_warning.already_yours": "• {name}: allaqachon roʻyxatingizda.",
     "passenger_warning.is_active_driver": "• {name}: oʻz yoʻlovchilari bor haydovchi, qoʻshib boʻlmaydi.",
+    "passenger_warning.blocked": f"• {{name}}: ruxsatsiz qoʻshib boʻlmaydi. Agar bu kishi haqiqatan siz bilan yursa — {_ADMIN}-ga yozing.",
     "passenger_warning.too_many": "• Koʻpi bilan 4 yoʻlovchi — qolganlari hisobga olinmaydi.",
 
     # ===== Remove passenger =====

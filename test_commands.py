@@ -63,7 +63,8 @@ def _ctx(*args):
 
 # Команды, которые без аргументов обязаны показать подсказку и выйти,
 # не трогая ни Google, ни базу.
-NO_ARG_USAGE = ["db_report", "db_merge", "db_site_rename", "whois", "unlink"]
+NO_ARG_USAGE = ["db_report", "db_merge", "db_site_rename", "whois", "unlink",
+                "block", "allow"]
 
 
 @pytest.mark.parametrize("name", NO_ARG_USAGE)
@@ -124,3 +125,76 @@ def test_every_command_handler_exists():
     src = (ROOT / "bot.py").read_text(encoding="utf-8")
     for name in re.findall(r"handlers\.([a-z_]+_command)", src):
         assert hasattr(H.BotHandlers, name), f"bot.py зовёт несуществующий {name}"
+
+
+# ─────────────────────── /block и /allow ───────────────────────
+
+def test_block_names_the_current_driver_and_how_to_unlink(monkeypatch):
+    """Запрет не открепляет: админ должен увидеть, что человек ещё в карточке."""
+    from db import blocks
+
+    seen = {}
+
+    def fake_add(name, *, reason="", by="admin"):
+        seen.update(name=name, reason=reason, by=by)
+        return "Ali Shonazarov"
+
+    monkeypatch.setattr(blocks, "add", fake_add)
+    h, sent = _bot(SimpleNamespace(
+        find_driver_for_passenger=lambda n: (5, "Maliken Niezmamadov")))
+    asyncio.run(h.block_command(_update(), _ctx("shonazarov", "ali", "|", "не", "работает")))
+
+    assert seen == {"name": "shonazarov ali", "reason": "не работает", "by": f"admin:{ADMIN_ID}"}
+    assert "Ali Shonazarov" in sent[0] and "Maliken Niezmamadov" in sent[0]
+    assert "/unlink Ali Shonazarov" in sent[0]
+
+
+def test_block_unknown_name_says_so(monkeypatch):
+    from db import blocks
+
+    monkeypatch.setattr(blocks, "add", lambda *a, **k: None)
+    h, sent = _bot(SimpleNamespace(find_driver_for_passenger=lambda n: None))
+    asyncio.run(h.block_command(_update(), _ctx("Нет", "Такого")))
+    assert "Не нашёл" in sent[0]
+
+
+def test_block_without_args_lists_current_blocks(monkeypatch):
+    from datetime import datetime
+
+    from db import blocks
+
+    monkeypatch.setattr(blocks, "listing", lambda: [
+        ("Ali Shonazarov", "призрак", datetime(2026, 11, 27, 22, 0))])
+    h, sent = _bot()
+    asyncio.run(h.block_command(_update(), _ctx()))
+    assert "Ali Shonazarov" in sent[0] and "призрак" in sent[0]
+
+
+def test_allow_lifts_and_reports(monkeypatch):
+    from db import blocks
+
+    monkeypatch.setattr(blocks, "remove", lambda name, by="admin": "Ali Shonazarov")
+    h, sent = _bot()
+    asyncio.run(h.allow_command(_update(), _ctx("Ali", "Shonazarov")))
+    assert "Ali Shonazarov" in sent[0] and "можно" in sent[0]
+
+
+def test_allow_when_nothing_was_blocked(monkeypatch):
+    from db import blocks
+
+    monkeypatch.setattr(blocks, "remove", lambda name, by="admin": None)
+    h, sent = _bot()
+    asyncio.run(h.allow_command(_update(), _ctx("Ali", "Shonazarov")))
+    assert "не было" in sent[0]
+
+
+def test_block_is_admin_only(monkeypatch):
+    from db import blocks
+
+    called = []
+    monkeypatch.setattr(blocks, "add", lambda *a, **k: called.append(a))
+    h, sent = _bot()
+    upd = _update()
+    upd.effective_user.id = 999999
+    asyncio.run(h.block_command(upd, _ctx("Ali", "Shonazarov")))
+    assert not sent and not called

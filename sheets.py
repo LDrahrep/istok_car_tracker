@@ -740,6 +740,12 @@ class SheetManager:
     # Validation
     # =========================
 
+    def blocked_passenger_keys(self) -> set[str]:
+        """Кого админ запретил вписывать (name_key). Без базы — никого."""
+        from db import blocks
+
+        return blocks.keys()
+
     def validate_passengers(
         self, driver_tgid: int, names: list[str]
     ) -> tuple[list[Employee], list[Reason], list[Reason]]:
@@ -750,6 +756,7 @@ class SheetManager:
         «водитель = пассажир» делаем ТОЛЬКО по имени.
 
         Критерии добавления пассажира:
+        0. Админ не запретил его вписывать (/block)
         1. Сотрудник существует в employees
         2. Одна смена с водителем (Day/Meltech = одно)
         3. employees.telegramID и Rides with пустые (свободен)
@@ -837,6 +844,9 @@ class SheetManager:
         )
 
         seen = set()
+        # Запреты читаются лениво: сообщение из одних опечаток базу не трогает.
+        blocked: Optional[set[str]] = None
+        from db.importer import name_key
 
         for raw in names:
             n = normalize_text(raw)
@@ -892,6 +902,14 @@ class SheetManager:
             if emp_key in seen and emp_key != key:
                 continue
             seen.add(emp_key)
+
+            # Запрет админа — раньше занятости и смены: водителю важнее знать,
+            # что без админа этого человека не взять вовсе.
+            if blocked is None:
+                blocked = self.blocked_passenger_keys()
+            if blocked and name_key(emp.name) in blocked:
+                warnings.append(Reason("passenger_warning.blocked", {"name": emp.name}))
+                continue
 
             # Проверка смены
             p_shift = ShiftType.from_string(emp.shift)

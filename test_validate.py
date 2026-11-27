@@ -17,8 +17,10 @@ DRIVER = Driver(name="Aldar Rakshaev", tg_id=111, shift="Day")
 
 
 def mgr(driver=DRIVER, employees=(), *, drivers_by_name=None,
-        own_counts=None, carpool=None, sheet_employees=None):
+        own_counts=None, carpool=None, sheet_employees=None, blocked=()):
     m = SheetManager.__new__(SheetManager)
+    # Запрет админа: ключи имён (db.importer.name_key), как их отдаёт база.
+    m.blocked_passenger_keys = lambda: set(blocked)
     employees = list(employees)
     m.get_driver = lambda tg: driver
     m.get_all_employees = lambda: employees
@@ -329,3 +331,51 @@ def test_same_person_twice_in_one_message_counts_once():
     valid, _, _ = mgr(employees=[_emp("Badma Matsakov")]).validate_passengers(
         111, ["Badma Matsakov", "Matsakov Badma"])
     assert [e.name for e in valid] == ["Badma Matsakov"]
+
+
+# ─────────────────────── запрет админа ───────────────────────
+
+def test_blocked_person_needs_admin_approval():
+    """11/27: водители раз за разом вписывали людей, которые не работают.
+    Кого админ запретил — бот не добавляет и отправляет к админу."""
+    valid, errors, warnings = mgr(
+        employees=[_emp("Ali Shonazarov")], blocked={"ali shonazarov"},
+    ).validate_passengers(111, ["Ali Shonazarov"])
+    assert not valid
+    assert codes(warnings) == ["passenger_warning.blocked"]
+    assert warnings[0].params["name"] == "Ali Shonazarov"
+    assert codes(errors) == ["validate.nobody_added"]
+
+
+def test_block_holds_for_reversed_name_and_case():
+    """Запрет обходили бы перестановкой слов — ключ тот же, что в базе."""
+    _, _, warnings = mgr(
+        employees=[_emp("Ali Shonazarov")], blocked={"ali shonazarov"},
+    ).validate_passengers(111, ["SHONAZAROV ali"])
+    assert codes(warnings) == ["passenger_warning.blocked"]
+
+
+def test_block_does_not_stop_the_rest_of_the_message():
+    valid, _, warnings = mgr(
+        employees=[_emp("Ali Shonazarov"), _emp("Badma Matsakov")],
+        blocked={"ali shonazarov"},
+    ).validate_passengers(111, ["Ali Shonazarov", "Badma Matsakov"])
+    assert [e.name for e in valid] == ["Badma Matsakov"]
+    assert codes(warnings) == ["passenger_warning.blocked"]
+
+
+def test_block_is_checked_before_busy_and_shift():
+    """Запрещённый человек в чужой карточке: водителю важнее узнать, что без
+    админа его не взять, чем то, у кого он сейчас."""
+    emps = [Employee(name="Ali Shonazarov", shift="Night", tg_id=222)]
+    _, _, warnings = mgr(
+        employees=emps, blocked={"ali shonazarov"},
+        carpool={"Ali Shonazarov": (222, "Maliken Niezmamadov")},
+    ).validate_passengers(111, ["Ali Shonazarov"])
+    assert codes(warnings) == ["passenger_warning.blocked"]
+
+
+def test_without_blocks_nothing_changes():
+    valid, _, warnings = mgr(employees=[_emp("Badma Matsakov")], blocked=set()
+                             ).validate_passengers(111, ["Badma Matsakov"])
+    assert [e.name for e in valid] == ["Badma Matsakov"] and not warnings

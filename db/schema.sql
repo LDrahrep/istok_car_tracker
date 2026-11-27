@@ -320,3 +320,16 @@ CREATE TABLE IF NOT EXISTS payout_fix (
 );
 CREATE INDEX IF NOT EXISTS payout_fix_key_idx   ON payout_fix (driver_key);
 CREATE INDEX IF NOT EXISTS payout_fix_added_idx ON payout_fix (added_at);
+
+-- Кого водителям вписывать нельзя без разрешения админа (11/27: в карточках
+-- неделями держали людей, которые не работают, и вписывали их снова через
+-- минуты после открепления). Ключ — name_key, а не person.id: запрет должен
+-- пережить склейку записей (/db_merge) и любой порядок слов в имени.
+-- Снять — /allow; история запретов и разрешений — в audit_log.
+CREATE TABLE IF NOT EXISTS passenger_block (
+    name_key    text        PRIMARY KEY,
+    full_name   text        NOT NULL,
+    reason      text        NOT NULL DEFAULT '',
+    blocked_by  text        NOT NULL DEFAULT '',
+    blocked_at  timestamptz NOT NULL DEFAULT now()
+);

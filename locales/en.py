@@ -119,6 +119,7 @@ STRINGS = {
     "validate.nobody_added_details": 'Why:\n{details}',
     "passenger_warning.already_yours": "• {name}: already assigned to you.",
     "passenger_warning.is_active_driver": "• {name}: is a driver with their own passengers, so they can't be added.",
+    "passenger_warning.blocked": f"• {{name}}: can't be added without approval. If this person really rides with you, message {_ADMIN}.",
     "passenger_warning.too_many": "• Maximum 4 passengers — the rest are ignored.",
 
     # ===== Remove passenger =====

@@ -126,6 +126,7 @@ STRINGS = {
     "validate.nobody_added_details": 'Сабаб:\n{details}',
     "passenger_warning.already_yours": "• {name}: аллакай бо шумо аст.",
     "passenger_warning.is_active_driver": "• {name}: ронанда аст ва мусофирони худро дорад, илова кардан мумкин нест.",
+    "passenger_warning.blocked": f"• {{name}}: бе иҷозат илова кардан мумкин нест. Агар ин шахс воқеан бо шумо равад — ба {_ADMIN} нависед.",
     "passenger_warning.too_many": "• Ҳадди аксар 4 мусофир — боқиро илова намекунам.",
 
     # ===== Remove passenger =====

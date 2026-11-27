@@ -346,6 +346,8 @@ def build_app():
     app.add_handler(CommandHandler("admin", handlers.admin_command))
     app.add_handler(CommandHandler("whois", handlers.whois_command, block=False))
     app.add_handler(CommandHandler("unlink", handlers.unlink_command, block=False))
+    app.add_handler(CommandHandler("block", handlers.block_command, block=False))
+    app.add_handler(CommandHandler("allow", handlers.allow_command, block=False))
     app.add_handler(CommandHandler("db_status", handlers.db_status_command, block=False))
     app.add_handler(CommandHandler("db_capture", handlers.db_capture_command, block=False))
     app.add_handler(CommandHandler("db_backfill", handlers.db_backfill_command, block=False))

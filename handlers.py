@@ -1878,6 +1878,92 @@ class BotHandlers:
             reply_markup=self.kb_main(uid),
         )
 
+    async def block_command(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+        """Запретить вписывать человека пассажиром. /block <имя> [| причина]"""
+        uid = update.effective_user.id
+        if uid not in self.config.ADMIN_USER_IDS:
+            return
+
+        from db import blocks
+
+        name, _, reason = " ".join(context.args or []).partition("|")
+        name, reason = name.strip(), reason.strip()
+        if not name:
+            try:
+                rows = await asyncio.to_thread(blocks.listing)
+            except Exception as e:
+                rows = []
+                logger.exception("block listing failed: %s", e)
+            lines = [f"• {n}" + (f" — {r}" if r else "") + f" ({at:%m/%d})"
+                     for n, r, at in rows]
+            await self._reply(
+                update,
+                "/block <имя> [| причина]\n"
+                "Водители не смогут вписать этого человека, пока не разрешите: /allow <имя>.\n"
+                "Из карточки запрет не убирает — для этого /unlink.\n\n"
+                + (f"Сейчас запрещены ({len(rows)}):\n" + "\n".join(lines)
+                   if rows else "Сейчас запретов нет."),
+                reply_markup=self.kb_main(uid),
+            )
+            return
+
+        try:
+            full = await asyncio.to_thread(blocks.add, name, reason=reason, by=f"admin:{uid}")
+        except Exception as e:
+            logger.exception("block failed")
+            await self._reply(update, f"❌ Ошибка: {e}", reply_markup=self.kb_main(uid))
+            return
+        if not full:
+            await self._reply(
+                update, f"Не нашёл «{name}» среди сотрудников — проверь написание.",
+                reply_markup=self.kb_main(uid))
+            return
+
+        try:
+            hit = await asyncio.to_thread(self.sheets.find_driver_for_passenger, full)
+        except Exception:
+            logger.exception("block: find_driver_for_passenger failed")
+            hit = None
+        where = (f"Сейчас записан к {hit[1]} — открепить: /unlink {full}" if hit
+                 else "Сейчас ни к кому не записан.")
+        await self.log_admin(
+            context, "Passenger blocked",
+            f"{full}" + (f" — {reason}" if reason else ""), update)
+        await self._reply(
+            update,
+            f"⛔ «{full}» — водители не смогут вписать без вашего разрешения.\n{where}\n\n"
+            f"Разрешить снова: /allow {full}",
+            reply_markup=self.kb_main(uid),
+        )
+
+    async def allow_command(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+        """Снять запрет. /allow <имя>"""
+        uid = update.effective_user.id
+        if uid not in self.config.ADMIN_USER_IDS:
+            return
+
+        from db import blocks
+
+        name = " ".join(context.args or []).strip()
+        if not name:
+            await self._reply(
+                update, "/allow <имя>\n\nСнимает запрет /block: человека снова можно вписывать.",
+                reply_markup=self.kb_main(uid))
+            return
+        try:
+            full = await asyncio.to_thread(blocks.remove, name, by=f"admin:{uid}")
+        except Exception as e:
+            logger.exception("allow failed")
+            await self._reply(update, f"❌ Ошибка: {e}", reply_markup=self.kb_main(uid))
+            return
+        if not full:
+            await self._reply(update, f"На «{name}» запрета не было.",
+                              reply_markup=self.kb_main(uid))
+            return
+        await self.log_admin(context, "Passenger allowed", full, update)
+        await self._reply(update, f"✅ «{full}» снова можно вписывать.",
+                          reply_markup=self.kb_main(uid))
+
     async def db_status_command(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         """Состояние захвата. /db_status"""
         uid = update.effective_user.id
