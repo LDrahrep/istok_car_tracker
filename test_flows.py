@@ -585,6 +585,55 @@ def test_notice_also_comes_with_a_name_suggestion(state):
         t("passengers.threshold_reached", tg_id=DRIVER_ID, count=2, date="12/03")]
 
 
+def test_saved_reply_does_not_wait_for_the_database(state):
+    """Запрос порога идёт уже после «Пассажиры сохранены»: зависшая база не
+    должна держать ни водителя, ни весь бот (обновления идут по одному)."""
+    path, _ = state
+    h, replies, _ = _bot(path, _saving_sheets([]))
+    seen_before_lookup = []
+
+    async def lookup(tg_id, name):
+        seen_before_lookup.extend(text for text, _ in replies)
+        return 2, NOTICE_DAY
+
+    h._driver_threshold = lookup
+
+    asyncio.run(h.add_passengers_input(_update("Badma Matsakov"), _ctx()))
+
+    assert any(t("passengers.saved", tg_id=DRIVER_ID) in text for text in seen_before_lookup)
+
+
+def test_failed_notice_still_closes_the_dialog(state):
+    """Не ушло второе сообщение — диалог всё равно закрыт, иначе следующий
+    текст водителя бот примет за имена пассажиров."""
+    path, _ = state
+    h, replies, admin = _bot(path, _saving_sheets([]))
+    _threshold(h, 2)
+    sent = h._reply
+
+    async def flaky(update, text, **kw):
+        if "засчитываются" in text:
+            raise RuntimeError("Telegram 429")
+        await sent(update, text, **kw)
+
+    h._reply = flaky
+
+    nxt = asyncio.run(h.add_passengers_input(_update("Badma Matsakov"), _ctx()))
+
+    assert nxt == H.ConversationHandler.END
+    assert not any("водителю сообщено" in text for _, text in admin)
+
+
+def test_admin_hears_when_the_notice_went_out(state):
+    path, _ = state
+    h, _, admin = _bot(path, _saving_sheets([]))
+    _threshold(h, 2)
+
+    asyncio.run(h.add_passengers_input(_update("Badma Matsakov"), _ctx()))
+
+    assert any("Порог 2 набран — водителю сообщено" in text for _, text in admin)
+
+
 # ───────────────────────── выбор языка кнопкой ─────────────────────────
 
 ALL_LANGS = ("ru", "en", "es", "tg", "uz")

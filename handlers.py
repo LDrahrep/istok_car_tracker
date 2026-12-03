@@ -985,20 +985,6 @@ class BotHandlers:
                 f"{driver.name} убран из карпула {other_name} (tg={other_tgid})", update,
             )
 
-        # Этим добавлением набран порог объекта: назвать дату, с которой
-        # засчитываются дни, и попросить сообщить о поездках раньше неё.
-        # Уже был на пороге — молчим: дата зачёта не сдвинулась.
-        notice = None
-        threshold, day = await self._driver_threshold(tg_id, driver.name)
-        if threshold is not None and len(existing_passengers) < threshold <= len(merged):
-            notice = t("passengers.threshold_reached", tg_id=tg_id,
-                       count=len(merged), date=day.strftime("%m/%d"))
-
-        admin_text = (f"Driver {driver.name}\nAll: {', '.join(merged)}"
-                      f"\nNew: {', '.join(new_names)}")
-        if notice:
-            admin_text += f"\nПорог {threshold} набран — водителю сообщено"
-        await self.log_admin(context, "Passengers updated", admin_text, update)
         parts = [t("passengers.saved", tg_id=tg_id)]
         parts.append(t("passengers.added", tg_id=tg_id,
                        names="\n".join(f"• {n}" for n in new_names)))
@@ -1013,18 +999,47 @@ class BotHandlers:
             parts.append(t("passengers.pick_suggestion", tg_id=tg_id))
             await self._reply(update, "\n\n".join(parts),
                               reply_markup=self.kb_choices(options, tg_id))
-            if notice:
-                await self._reply(update, notice)
-            return ST_ADD_PASSENGERS
+            next_state = ST_ADD_PASSENGERS
+        else:
+            await self._reply(
+                update,
+                "\n\n".join(parts),
+                reply_markup=self.kb_main(update.effective_user.id),
+            )
+            next_state = ConversationHandler.END
 
-        await self._reply(
-            update,
-            "\n\n".join(parts),
-            reply_markup=self.kb_main(update.effective_user.id),
-        )
-        if notice:
-            await self._reply(update, notice)
-        return ConversationHandler.END
+        # Порог — уже после «Пассажиры сохранены»: зависшая база не должна
+        # держать ответ, а бот обрабатывает обновления по одному.
+        threshold = await self._send_threshold_notice(
+            update, tg_id, driver.name, before=len(existing_passengers), after=len(merged))
+
+        admin_text = (f"Driver {driver.name}\nAll: {', '.join(merged)}"
+                      f"\nNew: {', '.join(new_names)}")
+        if threshold is not None:
+            admin_text += f"\nПорог {threshold} набран — водителю сообщено"
+        await self.log_admin(context, "Passengers updated", admin_text, update)
+        return next_state
+
+    async def _send_threshold_notice(self, update, tg_id: int, name: str,
+                                     before: int, after: int) -> Optional[int]:
+        """Этим добавлением набран порог объекта — назвать дату, с которой
+        засчитываются дни, и попросить сообщить о поездках раньше неё.
+
+        Уже был на пороге — молчим: дата зачёта не сдвинулась. Возвращает
+        порог, если сообщение ушло; None — не ушло или было не нужно.
+        Сообщение вспомогательное: его сбой не должен оставить диалог
+        открытым, иначе следующий текст водителя примут за имена.
+        """
+        threshold, day = await self._driver_threshold(tg_id, name)
+        if threshold is None or not (before < threshold <= after):
+            return None
+        try:
+            await self._reply(update, t("passengers.threshold_reached", tg_id=tg_id,
+                                        count=after, date=day.strftime("%m/%d")))
+        except Exception:  # noqa: BLE001
+            logger.warning("сообщение о пороге не ушло", exc_info=True)
+            return None
+        return threshold
 
     # ======================================================
     # Remove passenger
