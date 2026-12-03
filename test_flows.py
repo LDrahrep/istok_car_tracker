@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from datetime import date
 from types import SimpleNamespace
 
 import pytest
@@ -482,6 +483,155 @@ def test_passenger_who_became_a_driver_shows_the_old_driver_who_is_left(state):
     (chat, text), = ctx.sent
     assert chat == OTHER_DRIVER
     assert "Aldar Rakshaev" in text and "Cc Cc" in text
+
+
+# ─────────── «с даты засчитываются водительские дни» (12/03) ───────────
+# Водители вписывали пассажиров с опозданием и узнавали о потерянных днях
+# из сводки. Теперь в момент, когда набран порог объекта, бот называет дату
+# и просит написать администратору, если людей возили и раньше.
+
+NOTICE_DAY = date(2026, 12, 3)
+
+
+def _threshold(h, value):
+    async def fake(tg_id, name):
+        return value, NOTICE_DAY
+    h._driver_threshold = fake
+
+
+def _notices(replies):
+    return [text for text, _ in replies if "засчитываются" in text]
+
+
+def test_reaching_the_threshold_tells_the_driver_the_date(state):
+    path, _ = state
+    h, replies, _ = _bot(path, _saving_sheets([]))
+    _threshold(h, 2)
+
+    asyncio.run(h.add_passengers_input(_update("Badma Matsakov"), _ctx()))
+
+    expected = t("passengers.threshold_reached", tg_id=DRIVER_ID, count=2, date="12/03")
+    assert replies[-1][0] == expected
+    assert "@ldrahrep" in expected and "12/03" in expected
+    assert t("passengers.saved", tg_id=DRIVER_ID) in replies[-2][0]
+
+
+def test_no_notice_when_the_threshold_was_already_reached(state):
+    path, _ = state
+    sheets = _saving_sheets([])
+    sheets.get_driver_passengers = lambda tg: DriverPassengers(
+        "Aldar Rakshaev", DRIVER_ID, ["Old One", "Old Two"])
+    h, replies, _ = _bot(path, sheets)
+    _threshold(h, 2)
+
+    asyncio.run(h.add_passengers_input(_update("Badma Matsakov"), _ctx()))
+
+    assert not _notices(replies)
+
+
+def test_no_notice_below_the_threshold(state):
+    path, _ = state
+    h, replies, _ = _bot(path, _saving_sheets([]))
+    _threshold(h, 3)
+
+    asyncio.run(h.add_passengers_input(_update("Badma Matsakov"), _ctx()))
+
+    assert not _notices(replies)
+
+
+def test_no_notice_without_a_threshold(state):
+    path, _ = state
+    h, replies, _ = _bot(path, _saving_sheets([]))
+    _threshold(h, None)
+
+    asyncio.run(h.add_passengers_input(_update("Badma Matsakov"), _ctx()))
+
+    assert not _notices(replies)
+    assert any(t("passengers.saved", tg_id=DRIVER_ID) in text for text, _ in replies)
+
+
+def test_threshold_failure_does_not_break_saving(state, monkeypatch):
+    from db import read as db_read
+
+    def boom(*a, **kw):
+        raise RuntimeError("база не ответила")
+
+    monkeypatch.setattr(db_read, "driver_threshold", boom)
+    path, _ = state
+    h, replies, _ = _bot(path, _saving_sheets([]))
+
+    asyncio.run(h.add_passengers_input(_update("Badma Matsakov"), _ctx()))
+
+    assert any(t("passengers.saved", tg_id=DRIVER_ID) in text for text, _ in replies)
+    assert not _notices(replies)
+
+
+def test_notice_also_comes_with_a_name_suggestion(state):
+    path, _ = state
+    suggest = Reason("passenger_warning.not_found_suggest", {
+        "name": "Abdurahimov Dzhamshed", "suggestions": "Dzhamshed Abdurakhimov",
+        "options": ["Dzhamshed Abdurakhimov"]})
+    sheets = _saving_sheets([])
+    sheets.validate_passengers = lambda tg, names: (
+        [Employee(name="Badma Matsakov", shift="Day")], [], [suggest])
+    h, replies, _ = _bot(path, sheets)
+    _threshold(h, 2)
+
+    nxt = asyncio.run(h.add_passengers_input(
+        _update("Badma Matsakov\nAbdurahimov Dzhamshed"), _ctx()))
+
+    assert nxt == H.ST_ADD_PASSENGERS, "подсказка имени держит диалог открытым"
+    assert _notices(replies) == [
+        t("passengers.threshold_reached", tg_id=DRIVER_ID, count=2, date="12/03")]
+
+
+def test_saved_reply_does_not_wait_for_the_database(state):
+    """Запрос порога идёт уже после «Пассажиры сохранены»: зависшая база не
+    должна держать ни водителя, ни весь бот (обновления идут по одному)."""
+    path, _ = state
+    h, replies, _ = _bot(path, _saving_sheets([]))
+    seen_before_lookup = []
+
+    async def lookup(tg_id, name):
+        seen_before_lookup.extend(text for text, _ in replies)
+        return 2, NOTICE_DAY
+
+    h._driver_threshold = lookup
+
+    asyncio.run(h.add_passengers_input(_update("Badma Matsakov"), _ctx()))
+
+    assert any(t("passengers.saved", tg_id=DRIVER_ID) in text for text in seen_before_lookup)
+
+
+def test_failed_notice_still_closes_the_dialog(state):
+    """Не ушло второе сообщение — диалог всё равно закрыт, иначе следующий
+    текст водителя бот примет за имена пассажиров."""
+    path, _ = state
+    h, replies, admin = _bot(path, _saving_sheets([]))
+    _threshold(h, 2)
+    sent = h._reply
+
+    async def flaky(update, text, **kw):
+        if "засчитываются" in text:
+            raise RuntimeError("Telegram 429")
+        await sent(update, text, **kw)
+
+    h._reply = flaky
+
+    nxt = asyncio.run(h.add_passengers_input(_update("Badma Matsakov"), _ctx()))
+
+    assert nxt == H.ConversationHandler.END
+    assert not any("водителю сообщено" in text for _, text in admin)
+
+
+def test_admin_hears_when_the_notice_went_out(state):
+    path, _ = state
+    h, _, admin = _bot(path, _saving_sheets([]))
+    _threshold(h, 2)
+
+    asyncio.run(h.add_passengers_input(_update("Badma Matsakov"), _ctx()))
+
+    assert any("Порог 2 набран — водителю сообщено" in text for _, text in admin)
 
 
 # ───────────────────────── выбор языка кнопкой ─────────────────────────

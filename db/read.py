@@ -18,6 +18,7 @@ from __future__ import annotations
 import logging
 import os
 import time
+from datetime import date
 from typing import Optional
 
 logger = logging.getLogger(__name__)
@@ -145,3 +146,33 @@ def whois(query: str) -> Optional[dict]:
     return {"found": True, "name": full_name, "shift": shift, "telegram_id": tgid,
             "site": site, "last_seen": last_seen, "presence_days": days,
             "drives": drives, "rides_with": rides, "history": history}
+
+
+# Порог водителя — тем же правилом, что в сводке: min_passengers по его
+# объекту. Сначала совпадение по telegram_id, потом по имени: новый водитель
+# мог ещё не получить telegram_id в базе (его привязывает часовая пересборка).
+THRESHOLD_SQL = """
+SELECT min_passengers(p.current_site_id, %s)
+FROM person p
+WHERE p.telegram_id = %s OR p.name_key = %s
+ORDER BY (p.telegram_id IS NOT DISTINCT FROM %s) DESC
+LIMIT 1
+"""
+
+
+def driver_threshold(telegram_id: int, name: str, day: date) -> Optional[int]:
+    """Сколько пассажиров нужно водителю, чтобы день засчитался.
+
+    None — база выключена или водителя в ней нет: тогда бот молчит, а не
+    обещает зачёт по порогу наугад. Ошибки соединения не ловит — их глотает
+    вызывающий код, которому важно не сорвать ответ водителю.
+    """
+    from .importer import name_key
+    from .store import _connect, enabled as db_enabled
+
+    if not db_enabled():
+        return None
+    with _connect() as conn, conn.cursor() as cur:
+        cur.execute(THRESHOLD_SQL, (day, telegram_id, name_key(name or ""), telegram_id))
+        row = cur.fetchone()
+    return int(row[0]) if row else None

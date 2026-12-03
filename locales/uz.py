@@ -106,6 +106,7 @@ STRINGS = {
     "passengers.not_a_driver": "Avval haydovchi boʻlishingiz kerak.\n\"{button}\" tugmasini bosing va maʼlumotlarni toʻldiring.",
     "passengers.added": "👥 Qoʻshildi:\n{names}",
     "passengers.saved": "✅ Yoʻlovchilar saqlandi.",
+    "passengers.threshold_reached": f"🚗 Endi mashinangizda {{count}} ta yoʻlovchi bor — {{date}} dan boshlab haydovchilik kunlaringiz hisoblanadi.\nAgar bu odamlarni oldin ham olib yurgan boʻlsangiz-u, faqat hozir qoʻshgan boʻlsangiz, {_ADMIN} ga yozing.",
     "passengers.skipped": '⛔ Qoʻshilmadi:\n{names}',
     "passengers.shift_cleanup": "⚠️ Smena oʻzgargani uchun yoʻlovchilar olib tashlandi:\n{names}",
     "passengers.auto_unlink_notice": "ℹ️ {name} mashinangizdan ketdi — endi oʻz yoʻlovchilarini olib boradi.\n\n{remaining}\n\nYangi yoʻlovchilarni \"{button}\" orqali qoʻshishingiz mumkin.",

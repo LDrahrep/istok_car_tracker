@@ -99,6 +99,7 @@ STRINGS = {
     "passengers.not_a_driver": "Сначала нужно стать водителем.\nНажми «{button}» и заполни данные.",
     "passengers.added": "👥 Добавлены:\n{names}",
     "passengers.saved": "✅ Пассажиры сохранены.",
+    "passengers.threshold_reached": f"🚗 У тебя в машине {{count}} пассажира — с {{date}} тебе засчитываются водительские дни.\nЕсли ты возил этих людей и раньше, а добавил только сейчас, напиши {_ADMIN}.",
     "passengers.skipped": '⛔ Не добавлены:\n{names}',
     "passengers.shift_cleanup": "⚠️ Пассажиры удалены из-за смены Shift:\n{names}",
     "passengers.auto_unlink_notice": "ℹ️ Пассажир {name} убран из твоего списка: теперь он сам возит пассажиров.\n\n{remaining}\n\nНовых пассажиров можно добавить через «{button}».",
