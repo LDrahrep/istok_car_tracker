@@ -106,6 +106,7 @@ STRINGS = {
     "passengers.not_a_driver": "Аввал бояд ронанда шавед.\n\"{button}\"-ро пахш кунед ва маълумотро пур кунед.",
     "passengers.added": "👥 Илова шуданд:\n{names}",
     "passengers.saved": "✅ Мусофирон сабт шуданд.",
+    "passengers.threshold_reached": f"🚗 Ҳоло дар мошини шумо {{count}} мусофир ҳаст — аз {{date}} рӯзҳои ронандагии шумо ҳисоб мешаванд.\nАгар ин одамонро пештар ҳам мебурдед, вале ҳозир илова кардед, ба {_ADMIN} нависед.",
     "passengers.skipped": '⛔ Илова нашуданд:\n{names}',
     "passengers.shift_cleanup": "⚠️ Мусофирон аз сабаби тағйири басти корӣ хориҷ шуданд:\n{names}",
     "passengers.auto_unlink_notice": "ℹ️ {name} аз мошини шумо рафт — ҳоло худаш мусофирони худро мебарад.\n\n{remaining}\n\nМусофирони навро бо тугмаи \"{button}\" илова кунед.",

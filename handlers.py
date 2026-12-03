@@ -282,6 +282,26 @@ class BotHandlers:
         return t("unlink.who_is_left", tg_id=driver_tgid,
                  names="\n".join(f"• {n}" for n in names))
 
+    async def _driver_threshold(self, tg_id: int, name: str):
+        """Порог пассажиров объекта водителя на сегодня и сама дата.
+
+        (None, день) — порог не узнали: базы нет, водителя в ней нет или
+        она не ответила. Ошибка здесь не должна сорвать «Пассажиры
+        сохранены», поэтому глотается целиком.
+        """
+        from datetime import date
+
+        try:
+            from db import read as db_read
+            from db.capture import today_in_business_tz
+
+            day = today_in_business_tz()
+            threshold = await asyncio.to_thread(db_read.driver_threshold, tg_id, name, day)
+            return threshold, day
+        except Exception:  # noqa: BLE001
+            logger.warning("порог водителя не прочитался", exc_info=True)
+            return None, date.today()
+
     async def _notify_driver_unlinked(self, context, driver_tgid: int, key: str,
                                       **params) -> bool:
         """Сообщить водителю, что пассажира открепили не его руками.
@@ -965,11 +985,20 @@ class BotHandlers:
                 f"{driver.name} убран из карпула {other_name} (tg={other_tgid})", update,
             )
 
-        await self.log_admin(
-            context, "Passengers updated",
-            f"Driver {driver.name}\nAll: {', '.join(merged)}\nNew: {', '.join(new_names)}",
-            update,
-        )
+        # Этим добавлением набран порог объекта: назвать дату, с которой
+        # засчитываются дни, и попросить сообщить о поездках раньше неё.
+        # Уже был на пороге — молчим: дата зачёта не сдвинулась.
+        notice = None
+        threshold, day = await self._driver_threshold(tg_id, driver.name)
+        if threshold is not None and len(existing_passengers) < threshold <= len(merged):
+            notice = t("passengers.threshold_reached", tg_id=tg_id,
+                       count=len(merged), date=day.strftime("%m/%d"))
+
+        admin_text = (f"Driver {driver.name}\nAll: {', '.join(merged)}"
+                      f"\nNew: {', '.join(new_names)}")
+        if notice:
+            admin_text += f"\nПорог {threshold} набран — водителю сообщено"
+        await self.log_admin(context, "Passengers updated", admin_text, update)
         parts = [t("passengers.saved", tg_id=tg_id)]
         parts.append(t("passengers.added", tg_id=tg_id,
                        names="\n".join(f"• {n}" for n in new_names)))
@@ -984,6 +1013,8 @@ class BotHandlers:
             parts.append(t("passengers.pick_suggestion", tg_id=tg_id))
             await self._reply(update, "\n\n".join(parts),
                               reply_markup=self.kb_choices(options, tg_id))
+            if notice:
+                await self._reply(update, notice)
             return ST_ADD_PASSENGERS
 
         await self._reply(
@@ -991,6 +1022,8 @@ class BotHandlers:
             "\n\n".join(parts),
             reply_markup=self.kb_main(update.effective_user.id),
         )
+        if notice:
+            await self._reply(update, notice)
         return ConversationHandler.END
 
     # ======================================================
