@@ -118,6 +118,24 @@ def test_parse_timesheet_reads_marks():
     assert sum(1 for r in rows if r.name == "Badma Matsakov") == 2
 
 
+def test_parse_timesheet_zero_is_day_off():
+    """0 в табеле — выходной, а не отметка.
+
+    Живой случай: Childress 12/04–12/06/2026 — у всех 181 человека стоял 0,
+    импорт записал 543 «присутствия», и сводка насчитала водителям 105 лишних
+    дней. Ноль приходит строкой в любом написании.
+    """
+    values = [HEADER, WEEKDAYS,
+              ["1", "Badma Matsakov", "0", "8.0", "0.0"],
+              ["2", "Sergei Olimov", " 0 ", "0,0", "x"]]
+    rows = parse_timesheet(values, BUFFALO_SHEET)
+    assert [(r.name, r.work_date, r.hours) for r in rows] == [
+        ("Badma Matsakov", date(2026, 9, 15), 8.0),
+        # Не число — по-прежнему присутствие с неизвестными часами.
+        ("Sergei Olimov", date(2026, 9, 16), None),
+    ]
+
+
 def test_parse_timesheet_skips_second_row_and_empty_names():
     values = [HEADER, WEEKDAYS, ["", "", "8.0", "", "", "", "", "", ""]]
     assert parse_timesheet(values, BUFFALO_SHEET) == []

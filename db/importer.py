@@ -229,6 +229,22 @@ def parse_hours(cell: object) -> Optional[float]:
     return value if 0 < value <= 24 else None
 
 
+def is_no_mark(cell: object) -> bool:
+    """Пустая ячейка или ноль — человек в этот день не работал.
+
+    Ноль — выходной, а не «был, часы неизвестны»: так в табеле отмечают
+    дни, когда смены нет (Childress 12/04–12/06/2026 — 0 у всех, решение
+    пользователя 12/07). Сравнивается число, а не текст: «0», «0.0», «0,0».
+    """
+    raw = str(cell if cell is not None else "").strip().replace(",", ".")
+    if not raw:
+        return True
+    try:
+        return float(raw) == 0
+    except ValueError:
+        return False
+
+
 def header_geometry(header: Sequence[object]) -> tuple[Optional[int], list[date]]:
     """С какой колонки идут даты и сколько их.
 
@@ -265,8 +281,8 @@ def parse_timesheet(values: Sequence[Sequence[object]], sheet_name: str,
     и тогда они врут. Из шапки берётся только количество дней — лист может
     быть и шестидневным.
 
-    Присутствием считается любая непустая ячейка: часы, крестик, инициалы —
-    значение не разбирается.
+    Присутствием считается любая непустая ячейка, кроме нуля: часы, крестик,
+    инициалы — значение не разбирается. Ноль — выходной (см. is_no_mark).
     """
     site = site_from_sheet_name(sheet_name, aliases)
     if not site or len(values) < 3:
@@ -294,7 +310,7 @@ def parse_timesheet(values: Sequence[Sequence[object]], sheet_name: str,
         for i in range(span):
             day = dates[i] if i < len(dates) else None
             cell = row[first_col + i] if first_col + i < len(row) else None
-            if day and cell not in ("", None):
+            if day and not is_no_mark(cell):
                 out.append(PresenceRow(name=name, work_date=day, site_id=site,
                                        hours=parse_hours(cell)))
     return out
