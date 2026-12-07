@@ -331,6 +331,79 @@ def latest_site_by_person(rows: Iterable[PresenceRow]) -> dict[str, str]:
     return {k: v[1] for k, v in best.items()}
 
 
+# ─────────────────── имена из табеля, которых нет в employees ───────────────────
+
+# Порог подобран на живых данных 12/07/2026: восемь опечаток, которые правились
+# в копиях табелей руками, дают 0.75 и выше против всего Car Bot (1902 имени),
+# а самые похожие РАЗНЫЕ люди — не выше 0.67. Запас в обе стороны.
+SUGGEST_CUTOFF = 0.72
+
+
+def _name_tokens(name: str) -> list[str]:
+    # Дефис — тот же разделитель: «Tumen Bair» и «Tumen-Bair» один человек.
+    # Однобуквенные инициалы («Omar A Farfan») не сравниваются.
+    return [t for t in re.split(r"[\s\-]+", name_key(name)) if len(t) > 1]
+
+
+def name_similarity(a: str, b: str) -> float:
+    """Насколько похожи два имени: по худшему из сопоставленных слов.
+
+    Средняя похожесть целой строки не годится: у разных людей с одинаковым
+    именем («Davit Vardanyan» и «Davit Sahakyan») она высокая. Похоже
+    должно быть КАЖДОЕ слово, порядок слов не важен.
+    """
+    from difflib import SequenceMatcher
+
+    ta, tb = _name_tokens(a), _name_tokens(b)
+    if not ta or not tb:
+        return 0.0
+    short, free = (ta, list(tb)) if len(ta) <= len(tb) else (tb, list(ta))
+    worst = 1.0
+    for tok in short:
+        ratio, j = max((SequenceMatcher(None, tok, other).ratio(), j)
+                       for j, other in enumerate(free))
+        free.pop(j)
+        worst = min(worst, ratio)
+    return worst
+
+
+def suggest_known_name(name: str, known: Iterable[str],
+                       cutoff: float = SUGGEST_CUTOFF) -> Optional[str]:
+    """Самое похожее имя из справочника или None, если похожего нет."""
+    best, best_score = None, cutoff
+    key = name_key(name)
+    for candidate in known:
+        if not candidate or name_key(candidate) == key:
+            continue
+        score = name_similarity(name, candidate)
+        if score >= best_score:
+            best, best_score = candidate, score
+    return best
+
+
+def unknown_timesheet_names(
+    rows: Iterable[PresenceRow], known_names: Iterable[str],
+) -> list[tuple[str, tuple[str, ...], Optional[str]]]:
+    """Люди из табеля, которых нет в employees: (имя, объекты, подсказка).
+
+    Такое имя импорт не теряет — build_people заводит по нему человека. Но
+    если это опечатка, в базе появляется второй человек, а его дни не
+    доходят до сводки. Раньше такие имена искали глазами перед импортом.
+    """
+    known = [n for n in known_names if n]
+    known_keys = {name_key(n) for n in known}
+    seen: dict[str, tuple[str, set[str]]] = {}
+    for r in rows:
+        key = name_key(r.name)
+        if not key or key in known_keys:
+            continue
+        name, sites = seen.setdefault(key, (r.name.strip(), set()))
+        sites.add(r.site_id)
+    out = [(name, tuple(sorted(sites)), suggest_known_name(name, known))
+           for name, sites in seen.values()]
+    return sorted(out, key=lambda x: x[0].casefold())
+
+
 # ──────────────────────── сборка ростера (чистая часть) ────────────────────────
 
 @dataclass

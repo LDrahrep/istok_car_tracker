@@ -19,6 +19,8 @@ from importer import (  # noqa: E402
     parse_timesheet,
     site_from_sheet_name,
     split_shift_and_site,
+    suggest_known_name,
+    unknown_timesheet_names,
     week_dates_from_name,
 )
 
@@ -152,6 +154,54 @@ def test_sheet_name_dates_win_over_header():
     values = [stale, WEEKDAYS, ["1", "Ivan", "8.0", "", "", "", "", "", ""]]
     rows = parse_timesheet(values, BUFFALO_SHEET)
     assert rows[0].work_date == date(2026, 9, 14)
+
+
+# ─────────────────── имена из табеля, которых нет в employees ───────────────────
+
+# Опечатки, которые 12/07/2026 правились в копиях табелей руками, и как их
+# пишет Car Bot. Каждая должна находить своё имя среди всего справочника.
+REAL_TYPOS = {
+    "Aidar Batodordzhiev": "Aidar Batodorzhiev",
+    "Alan Gagiev": "Aslan Gagiev",
+    "Amiry Ghulam Gadir": "Ghulam Qadir Amiry",
+    "Jonny Jise Escalona Acosta": "Jonny Jose Escalona Acosta",
+    "Ruslan Niezmanmadov": "Ruslan Niyozmamadov",
+    "Shamsiddin Muborov": "Shamsuddin Muborov",
+    "Tumen Bair Gatapov": "Tumen-Bair Gatapov",
+    "Viktor Iliin": "Viktor Ilin",
+}
+# Похожие, но другие люди из того же справочника — подсказывать их нельзя.
+LOOKALIKES = ["Aslan Gabuev", "Buin Batodorzhiev", "Alan Basiev", "Davit Sahakyan",
+              "Omar A Farfan", "Navruz Rakhmonov", "Shamsiddin Aslamov",
+              "Zarina Niezmamadova", "Viktor Gigolaev", "Nikolai Korneev"]
+
+
+def test_suggest_known_name_finds_real_typos():
+    known = list(REAL_TYPOS.values()) + LOOKALIKES
+    for typo, right in REAL_TYPOS.items():
+        assert suggest_known_name(typo, known) == right, typo
+
+
+def test_suggest_known_name_does_not_offer_a_different_person():
+    """Совпало одно слово — это ещё не тот же человек: Davit Vardanyan не
+    Davit Sahakyan, Maria Farfan не Omar A Farfan."""
+    known = list(REAL_TYPOS.values()) + LOOKALIKES
+    for stranger in ["Davit Vardanyan", "Maria Farfan", "Farrukh Rakhmanov",
+                     "Artak Yeghiazaryan", "Zhabrail Khamchiev"]:
+        assert suggest_known_name(stranger, known) is None, stranger
+
+
+def test_unknown_timesheet_names_lists_each_person_once_with_sites():
+    d1, d2 = date(2026, 11, 30), date(2026, 12, 1)
+    rows = [PresenceRow("Viktor Iliin", d1, "TULANE"),
+            PresenceRow("Viktor Iliin", d2, "MELTECH"),
+            PresenceRow("Ivanov Ivan", d1, "TULANE"),   # есть, слова переставлены
+            PresenceRow("Maria Farfan", d1, "OPENCOLO")]
+    known = ["Viktor Ilin", "Ivan Ivanov", "Omar A Farfan"]
+    assert unknown_timesheet_names(rows, known) == [
+        ("Maria Farfan", ("OPENCOLO",), None),
+        ("Viktor Iliin", ("MELTECH", "TULANE"), "Viktor Ilin"),
+    ]
 
 
 # ─────────────────────── текущий объект из присутствия ───────────────────────

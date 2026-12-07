@@ -390,6 +390,30 @@ def test_rename_runs_before_releasing_telegram_ids():
     assert steps.index("rename") < steps.index("release")
 
 
+def test_timesheet_names_missing_from_employees_are_reported(monkeypatch):
+    """Опечатка в табеле молча заводит в базе второго человека. Импорт должен
+    назвать такие имена и подсказать, кто это, — иначе их ищут глазами."""
+    plain = FakeSheets._values
+
+    def with_typo(self, name):
+        if "BUFFALO" in name:
+            return [HEADER, WEEKDAYS,
+                    ["1", "Badma Matsakov", "8.0", "", "", "", "", "", ""],
+                    ["2", "Badma Matsakof", "", "8.0", "", "", "", "", ""]]
+        return plain(self, name)
+
+    monkeypatch.setattr(FakeSheets, "_values", with_typo)
+    info, db, _ = run()
+    assert info["unknown_names"] == [("Badma Matsakof", ("BUFFALO",), "Badma Matsakov")]
+    audit = [p for kind, _, p in db.log if kind == "audit"]
+    assert "Badma Matsakof" in audit[-1][1]
+
+
+def test_clean_timesheets_report_no_unknown_names():
+    info, _, _ = run()
+    assert info["unknown_names"] == []
+
+
 def test_import_writes_an_audit_record():
     """Журнал для того и заведён: «что изменилось с прошлого раза»
     иначе восстанавливается только по памяти."""

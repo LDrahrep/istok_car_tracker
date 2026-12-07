@@ -198,3 +198,28 @@ def test_block_is_admin_only(monkeypatch):
     upd.effective_user.id = 999999
     asyncio.run(h.block_command(upd, _ctx("Ali", "Shonazarov")))
     assert not sent and not called
+
+
+# ─────────────── /db_import: имена из табеля, которых нет в employees ───────────────
+
+def test_import_report_names_unknown_timesheet_people_with_hint():
+    lines = H._unknown_names_lines([
+        ("Maria Farfan", ("OPENCOLO",), None),
+        ("Viktor Iliin", ("MELTECH", "TULANE"), "Viktor Ilin"),
+    ])
+    text = "\n".join(lines)
+    assert "нет в employees: 2" in text
+    assert "Viktor Iliin (MELTECH, TULANE) → похоже на «Viktor Ilin»" in text
+    assert "Maria Farfan (OPENCOLO)" in text and "Maria Farfan (OPENCOLO) →" not in text
+    assert "/db_merge" in text
+
+
+def test_import_report_is_silent_when_all_names_known():
+    assert H._unknown_names_lines([]) == []
+
+
+def test_import_report_caps_the_list():
+    many = [(f"Person {i:02d}", ("TULANE",), None) for i in range(15)]
+    text = "\n".join(H._unknown_names_lines(many))
+    assert "Person 09" in text and "Person 10" not in text
+    assert "ещё 5" in text

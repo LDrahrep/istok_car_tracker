@@ -34,6 +34,7 @@ from .importer import (
     parse_timesheet,
     resolve_telegram_conflicts,
     sites_referenced,
+    unknown_timesheet_names,
 )
 from .cardlog import day_cards
 from .store import _connect, enabled
@@ -210,6 +211,9 @@ def import_roster(sheets, *, drivers_sheet: str,
     employees = [(e.name, e.shift) for e in sheets.employees_from_sheet() if e.name]
     tgids = _driver_tgids(sheets, drivers_sheet)
 
+    # Имена из табеля, которых нет в employees, — почти всегда опечатка:
+    # человек заведётся вторым, а его дни мимо сводки. Называем их сразу.
+    unknown = unknown_timesheet_names(presence_rows, [n for n, _ in employees])
     people = build_people(employees, tgids, presence_rows)
     people, tg_conflicts = resolve_telegram_conflicts(people)
     # Справочник объектов не должен зависеть от того, кто отметился на этой
@@ -330,6 +334,10 @@ def import_roster(sheets, *, drivers_sheet: str,
                     "carpool_total": after_carpool,
                     "renamed": renamed,
                     "skipped_sheets": [t for t, _ in skipped],
+                    "unknown_names": [
+                        {"name": n, "sites": list(s), "suggest": g}
+                        for n, s, g in unknown
+                    ],
                 }, ensure_ascii=False)),
             )
         presence_new = after_presence - before_presence
@@ -361,6 +369,7 @@ def import_roster(sheets, *, drivers_sheet: str,
         "carpool_problems": link_problems,
         "skipped_sheets": skipped,
         "renamed": renamed,
+        "unknown_names": unknown,
     }
 
 

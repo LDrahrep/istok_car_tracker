@@ -88,6 +88,26 @@ def _delta(n: int) -> str:
     return "без изменений"
 
 
+def _unknown_names_lines(unknown, limit: int = 10) -> list[str]:
+    """Строки отчёта /db_import: люди из табеля, которых нет в employees.
+
+    Такое имя почти всегда опечатка в табеле, а импорт уже завёл по нему
+    второго человека, и его дни мимо сводки. Подсказка — самое похожее
+    имя из Car Bot, если оно достаточно похоже (db.importer.suggest_known_name).
+    """
+    if not unknown:
+        return []
+    lines = [f"\n⚠️ В табеле, но нет в employees: {len(unknown)}"]
+    for name, sites, guess in unknown[:limit]:
+        hint = f" → похоже на «{guess}»" if guess else ""
+        lines.append(f"  • {name} ({', '.join(sites)}){hint}")
+    if len(unknown) > limit:
+        lines.append(f"  … ещё {len(unknown) - limit}")
+    lines.append("  Исправь имя в табеле и повтори импорт; "
+                 "лишнюю запись склей: /db_merge Опечатка | Имя")
+    return lines
+
+
 def _means_skip(text: str) -> bool:
     """Человек хотел пропустить шаг, но попал не точно в подпись кнопки.
 
@@ -2222,6 +2242,8 @@ class BotHandlers:
             lines.append(f"\n⚠️ Похожи на табель, но пропущены: {len(skipped)}")
             for title, reason in skipped[:6]:
                 lines.append(f"  • «{title}» — {reason}")
+
+        lines += _unknown_names_lines(info.get("unknown_names") or [])
 
         per_sheet = info["per_sheet"]
         if per_sheet and len(per_sheet) <= 12:
