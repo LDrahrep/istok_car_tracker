@@ -493,6 +493,30 @@ class SheetManager:
         except Exception as exc:  # noqa: BLE001 — зеркало не трогает основной путь
             logger.error("mirror: %s", exc)
 
+    # Кто пишет карточки. Бот — «bot»; скрипт админа подписывается сам:
+    # sm.actor = "admin:claude". Попадает в след каждой записи (card_write).
+    actor = "bot"
+
+    def _card_passengers(self, headers, row) -> list[str]:
+        d = self._row_dict(headers, row)
+        return [str(d.get(k) or "").strip()
+                for k in ("Passenger1", "Passenger2", "Passenger3", "Passenger4")
+                if str(d.get(k) or "").strip()]
+
+    def _trace_card(self, tg_id: int, driver_name: str, before, after):
+        """След записи карточки: время, кто, состав до и после.
+
+        Часовой журнал видит карточку раз в час, а вписать и убрать пассажира
+        успевают между чтениями (12/01/2026: открепление в 16:37:59, повторное
+        вписывание в 17:08). Как и зеркало, след не трогает основной путь.
+        """
+        try:
+            from db import mirror
+
+            mirror.log_card_write(tg_id, driver_name, before, after, actor=self.actor)
+        except Exception as exc:  # noqa: BLE001
+            logger.error("card trace: %s", exc)
+
     def upsert_driver_passengers(self, dp: DriverPassengers):
         values = self._values(self.config.DRIVERS_PASSENGERS_SHEET)
         headers = values[0]
@@ -526,9 +550,11 @@ class SheetManager:
             for i, key in enumerate(("Passenger1", "Passenger2", "Passenger3", "Passenger4")):
                 put(key, dp.passengers[i] if i < len(dp.passengers) else "")
 
+            before = self._card_passengers(headers, values[existing - 1])
             ws.batch_update(updates)
             self._invalidate(self.config.DRIVERS_PASSENGERS_SHEET)
             self._mirror_carpool(dp.driver_tgid, dp.driver_name, dp.passengers)
+            self._trace_card(dp.driver_tgid, dp.driver_name, before, dp.passengers)
         else:
             row_out = [""] * len(headers)
 
@@ -543,6 +569,7 @@ class SheetManager:
             ws.append_row(row_out, value_input_option="USER_ENTERED")
             self._invalidate(self.config.DRIVERS_PASSENGERS_SHEET)
             self._mirror_carpool(dp.driver_tgid, dp.driver_name, dp.passengers)
+            self._trace_card(dp.driver_tgid, dp.driver_name, [], dp.passengers)
 
     def delete_driver_passengers(self, tg_id: int) -> bool:
         """Удалить строку водителя из drivers_passengers по TGID."""
@@ -563,6 +590,8 @@ class SheetManager:
                 self._invalidate(self.config.DRIVERS_PASSENGERS_SHEET)
                 # Удаление строки — это тоже состояние: пассажиров больше нет.
                 self._mirror_carpool(tg_id, "", [])
+                name = str(self._row_dict(headers, row).get("Name") or "").strip()
+                self._trace_card(tg_id, name, self._card_passengers(headers, row), [])
                 return True
 
         return False

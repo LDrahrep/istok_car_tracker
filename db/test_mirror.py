@@ -8,7 +8,8 @@ import sys
 # импортами, и как модуль верхнего уровня он не соберётся.
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from db.mirror import diff_states  # noqa: E402
+from db import mirror  # noqa: E402
+from db.mirror import card_change, diff_states  # noqa: E402
 
 
 def test_identical_states_give_no_difference():
@@ -63,3 +64,100 @@ def test_empty_day_is_not_a_pile_of_differences():
     assert len(d["only_sheet"]) == 2, "сам diff честен — различия есть"
     # Отличает их вызывающий: признак пустого дня считается в compare,
     # и обработчик показывает подсказку вместо списка.
+
+
+# ─────────────────── след каждой записи карточки (card_write) ───────────────────
+# 12/01/2026 открепление Dodarbek в 16:37:59 и его повторное вписывание в 17:08
+# прошли между часовыми чтениями в :37 — журнал карточек не увидел ни того,
+# ни другого. Каждая запись карточки должна оставлять строку с составом до/после.
+
+def test_card_change_names_added_and_removed():
+    assert card_change(["Farozdzhon Sultonshoev", "Dodarbek Khudopanoev"],
+                       ["Farozdzhon Sultonshoev"]) == {
+        "before": ["Farozdzhon Sultonshoev", "Dodarbek Khudopanoev"],
+        "after": ["Farozdzhon Sultonshoev"],
+        "added": [],
+        "removed": ["Dodarbek Khudopanoev"],
+    }
+
+
+def test_card_change_ignores_order_case_and_empty_cells():
+    assert card_change(["Akmal Shah", "Ivan Ivanov", ""],
+                       ["ivanov ivan", "Shah Akmal"]) is None
+
+
+def test_new_and_deleted_cards_are_changes():
+    assert card_change([], ["Ivan Ivanov"])["added"] == ["Ivan Ivanov"]
+    assert card_change(["Ivan Ivanov"], [])["removed"] == ["Ivan Ivanov"]
+
+
+class _Cur:
+    def __init__(self, log):
+        self.log = log
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def execute(self, sql, params=None):
+        self.log.append((" ".join(sql.split()), params))
+
+
+class _Conn:
+    def __init__(self, log):
+        self.log = log
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def cursor(self):
+        return _Cur(self.log)
+
+    def commit(self):
+        self.log.append(("commit", None))
+
+
+def _fake_db(monkeypatch):
+    import json
+
+    from db import store
+    log = []
+    monkeypatch.setattr(store, "enabled", lambda: True)
+    monkeypatch.setattr(store, "_connect", lambda: _Conn(log))
+    return log, json
+
+
+def test_log_card_write_records_actor_card_and_change(monkeypatch):
+    log, json = _fake_db(monkeypatch)
+    assert mirror.log_card_write(2125218134, "Alibek Kurchabekov",
+                                 ["Farozdzhon Sultonshoev"],
+                                 ["Farozdzhon Sultonshoev", "Dodarbek Khudopanoev"],
+                                 actor="bot") is True
+    sql, params = log[0]
+    assert sql.startswith("INSERT INTO audit_log") and "'card_write'" in sql
+    actor, subject, details = params
+    assert (actor, subject) == ("bot", "Alibek Kurchabekov")
+    d = json.loads(details)
+    assert d["telegram_id"] == 2125218134 and d["added"] == ["Dodarbek Khudopanoev"]
+    assert log[-1] == ("commit", None)
+
+
+def test_log_card_write_skips_unchanged_card(monkeypatch):
+    log, _ = _fake_db(monkeypatch)
+    assert mirror.log_card_write(1, "X", ["Ivan Ivanov"], ["ivanov ivan"]) is False
+    assert log == []
+
+
+def test_log_card_write_never_raises(monkeypatch):
+    from db import store
+
+    def boom():
+        raise RuntimeError("db down")
+    monkeypatch.setattr(store, "enabled", lambda: True)
+    monkeypatch.setattr(store, "_connect", boom)
+    assert mirror.log_card_write(1, "X", [], ["Ivan Ivanov"]) is False

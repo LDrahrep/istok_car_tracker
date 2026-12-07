@@ -12,6 +12,7 @@
 """
 from __future__ import annotations
 
+import json
 import logging
 from datetime import date, timedelta
 from typing import Iterable, Optional
@@ -103,6 +104,62 @@ def sync_carpool(tg_id: int, driver_name: str, passengers: Iterable[str],
     except Exception as exc:  # noqa: BLE001 — зеркало не должно ронять бота
         logger.error("mirror: не удалось отразить карпул %s: %s", driver_name, exc)
         return {"enabled": True, "error": str(exc)}
+
+
+# ─────────────────── след каждой записи карточки ───────────────────
+# Часовой журнал карточек (card_log) видит состав раз в час и только его:
+# открепление в 16:37:59 и повторное вписывание в 17:08 (12/01/2026, Dodarbek
+# Khudopanoev) прошли между чтениями и не оставили следа. Здесь пишется каждая
+# запись карточки — в audit_log, а не в card_log: card_log участвует в зачёте
+# дней, и пятиминутная запись не должна превращаться в оплаченный день.
+
+CARD_WRITE_AUDIT = """
+INSERT INTO audit_log (actor, action, subject, details)
+VALUES (%s, 'card_write', %s, %s::jsonb)
+"""
+
+
+def card_change(before: Iterable[str], after: Iterable[str]) -> Optional[dict]:
+    """Что изменилось в карточке, или None, если состав тот же.
+
+    Сравнение как везде — по name_key: «Shah Akmal» и «Akmal Shah», регистр
+    и пустые ячейки изменением не считаются.
+    """
+    from .importer import name_key
+
+    b = [p.strip() for p in (before or []) if p and p.strip()]
+    a = [p.strip() for p in (after or []) if p and p.strip()]
+    bk = {name_key(p): p for p in b}
+    ak = {name_key(p): p for p in a}
+    if set(bk) == set(ak):
+        return None
+    return {"before": b, "after": a,
+            "added": [p for k, p in ak.items() if k not in bk],
+            "removed": [p for k, p in bk.items() if k not in ak]}
+
+
+def log_card_write(tg_id: int, driver_name: str, before: Iterable[str],
+                   after: Iterable[str], *, actor: str = "bot") -> bool:
+    """Записать изменение карточки в audit_log. Ошибки проглатываются."""
+    from . import store
+
+    change = card_change(before, after)
+    if change is None:
+        return False
+    try:
+        if not store.enabled():
+            return False
+        with store._connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute(CARD_WRITE_AUDIT, (
+                    actor, (driver_name or "").strip() or str(tg_id),
+                    json.dumps({"telegram_id": tg_id, **change}, ensure_ascii=False),
+                ))
+            conn.commit()
+        return True
+    except Exception as exc:  # noqa: BLE001 — след не должен ронять запись
+        logger.error("card trace: %s — %s", driver_name, exc)
+        return False
 
 
 def diff_states(sheet: dict[int, list[str]],
