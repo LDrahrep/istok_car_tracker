@@ -223,3 +223,112 @@ def test_site_city_falls_back_to_the_site_itself(pg):
         got = conn.execute("SELECT site_city('TULANE'), site_city('BUFFALO'),"
                            " site_city('NOWHERE')").fetchone()
     assert got == ("Memphis", "BUFFALO", "NOWHERE")
+
+
+# ──────────────── одна поездка — один водитель, тот же город ────────────────
+# Решения 12/07 и 12/09 (bot_issues.md п.9). Сводка 11/23–12/06 снимала такие
+# дни руками: пассажир из пула сам вёз свою машину, один пассажир держал порог
+# у двух водителей, пассажир работал в другом городе.
+
+D1, D2, D3 = date(2026, 10, 20), date(2026, 10, 21), date(2026, 10, 22)
+
+
+def _comment(info: dict, site: str, name: str) -> str:
+    table = info["tables"].get(site, [])
+    return next((row[-1] for row in table[1:] if row[0] == name), "")
+
+
+def test_recorded_passenger_who_worked_only_in_another_city_does_not_count(db):
+    """Anbar Ghazalov: пассажиры в карточке, а работали в Buffalo."""
+    driver, pax = db.car("TULANE", D1, 2, prefix="away")
+    db.present(pax[1], D1, "BUFFALO")
+    info = svodka.build(D1, D1, mode="fair")
+    assert _days(info, "TULANE", "Driver away") == ""
+
+
+def test_unmarked_recorded_passenger_still_counts(db):
+    """Решение 06.10 остаётся: присутствие записанных пассажиров не проверяется,
+    снимает только отметка в другом городе."""
+    db.car("TULANE", D1, 2, prefix="off")
+    info = svodka.build(D1, D1, mode="fair")
+    assert _days(info, "TULANE", "Driver off") == "1"
+
+
+def test_meltech_is_the_same_city_as_tulane(db):
+    driver, pax = db.car("TULANE", D1, 2, prefix="mem")
+    db.present(pax[1], D1, "MELTECH")
+    info = svodka.build(D1, D1, mode="fair")
+    assert _days(info, "TULANE", "Driver mem") == "1"
+
+
+def test_passenger_marked_in_two_cities_counts_if_one_is_the_drivers(db):
+    driver, pax = db.car("TULANE", D1, 2, prefix="two")
+    db.present(pax[1], D1, "BUFFALO")
+    db.present(pax[1], D1, "TULANE")
+    info = svodka.build(D1, D1, mode="fair")
+    assert _days(info, "TULANE", "Driver two") == "1"
+
+
+def test_disputed_day_counts_only_pool_passengers_at_work_in_the_drivers_city(db):
+    """FARRUKHJON Muminov: JAMSHED OLIMOV из пула уже работал в Brownsville."""
+    driver, pax = db.car("TULANE", D1, 2, prefix="far")
+    db.present(driver, D2, "TULANE")
+    db.present(pax[0], D2, "BROWNSVILLE")
+    db.present(pax[1], D2, "TULANE")
+    info = svodka.build(D1, D2, mode="fair")
+    assert _days(info, "TULANE", "Driver far") == "1"
+
+
+def test_pool_passenger_who_drove_his_own_car_that_day_does_not_count(db):
+    """Alier Shabolov: Vadim Nasilobekov из его пула в тот же день вёз свою машину."""
+    driver, pax = db.car("TULANE", D1, 2, prefix="al")
+    vadim = pax[1]
+    db.present(driver, D2, "TULANE")
+    db.present(pax[0], D2, "TULANE")
+    db.present(vadim, D2, "TULANE")
+    db.ride(D2, vadim, [db.person("Rider x", "TULANE"), db.person("Rider y", "TULANE")])
+    info = svodka.build(D1, D2, mode="fair")
+    assert _days(info, "TULANE", "Driver al") == "1"
+    assert _days(info, "TULANE", "Pax al1") == "1"      # свои дни он сохраняет
+
+
+def test_pool_passenger_of_two_drivers_counts_for_the_one_who_added_him_later(db):
+    """Sarvinoz 11/29 держала порог у Ruslan Uzhakhov и у Firdavs Ramonbekov.
+    Засчитывается тому, у кого она записана позже (правило конфликтов)."""
+    shared = db.person("Shared pax", "TULANE")
+    early, late = db.person("Driver early", "TULANE"), db.person("Driver late", "TULANE")
+    p_early, p_late = db.person("Pax early", "TULANE"), db.person("Pax late", "TULANE")
+    db.present(early, D1, "TULANE")
+    db.ride(D1, early, [shared, p_early])
+    db.present(late, D2, "TULANE")
+    db.ride(D2, late, [shared, p_late])
+    for p in (early, late, shared, p_early, p_late):
+        db.present(p, D3, "TULANE")
+    info = svodka.build(D1, D3, mode="fair")
+    assert _days(info, "TULANE", "Driver early") == "1"
+    assert _days(info, "TULANE", "Driver late") == "2"
+
+
+def test_lost_days_are_named_not_silent(db):
+    """Снятый день должен быть виден: в отчёте и в комментарии водителя."""
+    driver, pax = db.car("TULANE", D1, 2, prefix="far")
+    db.present(driver, D2, "TULANE")
+    db.present(pax[0], D2, "BROWNSVILLE")
+    db.present(pax[1], D2, "TULANE")
+    info = svodka.build(D1, D2, mode="fair")
+    assert ("Driver far", D2, "Pax far0", "работал в Brownsville") in info["dropped"]
+    assert "10/21: Pax far0 работал в Brownsville" in _comment(info, "TULANE", "Driver far")
+
+
+def test_lost_day_names_the_driver_who_kept_the_passenger(db):
+    shared = db.person("Shared pax", "TULANE")
+    early, late = db.person("Driver early", "TULANE"), db.person("Driver late", "TULANE")
+    p_early = db.person("Pax early", "TULANE")
+    db.present(early, D1, "TULANE")
+    db.ride(D1, early, [shared, p_early])
+    db.present(late, D2, "TULANE")
+    db.ride(D2, late, [shared, db.person("Pax late", "TULANE")])
+    for p in (early, late, shared, p_early):
+        db.present(p, D3, "TULANE")
+    info = svodka.build(D1, D3, mode="fair")
+    assert ("Driver early", D3, "Shared pax", "ехал у Driver late") in info["dropped"]

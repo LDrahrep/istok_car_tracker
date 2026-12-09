@@ -135,7 +135,8 @@ def test_fair_rule_requires_both_conditions():
 
     sql = svodka.FAIR_SQL
     assert "c2.driver_id <> ds.person_id" in sql, "пассажир не ехал с другим"
-    assert ">= min_passengers(ds.site_id, ds.work_date)" in sql, \
+    assert "min_passengers(site_id, work_date) AS need" in sql \
+        and "FROM disputed WHERE ok >= need" in sql, \
         "на работе не меньше пассажиров, чем требует объект дня"
 
 

@@ -2565,6 +2565,18 @@ class BotHandlers:
             if len(unmarked) > 8:
                 lines.append(f"  …ещё {len(unmarked) - 8}")
 
+        # Дни, снятые правилом «одна поездка — один водитель, тот же город».
+        # Если снят весь период, водителя нет и в листе — назвать здесь.
+        dropped = info.get("dropped") or []
+        if dropped:
+            lost = sorted({(driver, day) for driver, day, _, _ in dropped})
+            lines.append(f"\n✂️ Сняты дни: {len(lost)} (пассажир сам вёз, ехал у "
+                         f"другого или работал в другом городе)")
+            for driver, day, passenger, reason in dropped[:8]:
+                lines.append(f"  • {driver} {day:%m/%d}: {passenger} {reason}")
+            if len(dropped) > 8:
+                lines.append(f"  …ещё {len(dropped) - 8}")
+
         await self._reply(update, "\n".join(lines)[:4000],
                           reply_markup=self.kb_main(uid))
 

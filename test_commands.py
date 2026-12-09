@@ -114,6 +114,29 @@ def test_report_picks_the_rule_and_runs(monkeypatch, хвост, ожидани�
     assert any("Сводка" in t for t in sent)
 
 
+def test_report_names_days_dropped_by_the_one_driver_rule(monkeypatch):
+    """Снятые правилом «одна поездка — один водитель, тот же город» дни видны в
+    ответе: если снят весь период, водителя нет и в листе сводки."""
+    from datetime import date
+    from db import svodka
+
+    def fake_export(sheets, start, end, *, mode="fair"):
+        return {"enabled": True, "weeks": ["11/30 - 12/06"], "written": {}, "unmarked": [],
+                "mode": mode,
+                "dropped": [("FARRUKHJON Muminov", date(2026, 12, 2), "JAMSHED OLIMOV",
+                             "работал в Brownsville"),
+                            ("FARRUKHJON Muminov", date(2026, 12, 3), "JAMSHED OLIMOV",
+                             "работал в Brownsville")]}
+
+    monkeypatch.setattr(svodka, "export", fake_export)
+    h, sent = _bot()
+    asyncio.run(h.db_report_command(_update(), _ctx("2026-11-30", "2026-12-06")))
+
+    report = sent[-1]
+    assert "Сняты дни: 2" in report
+    assert "FARRUKHJON Muminov 12/02: JAMSHED OLIMOV работал в Brownsville" in report
+
+
 def test_report_rejects_bad_dates():
     h, sent = _bot()
     asyncio.run(h.db_report_command(_update(), _ctx("вчера", "сегодня")))
