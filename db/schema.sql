@@ -107,6 +107,26 @@ SELECT * FROM (VALUES
 ) AS seed(id, name, aliases)
 WHERE NOT EXISTS (SELECT 1 FROM site);
 
+-- Город объекта. Пассажир, который в этот день работал только в другом
+-- городе, не мог ехать с водителем, и в сводке не засчитывается (решение
+-- 12/09). Объекты одного города — Tulane и Meltech (Мемфис); у остальных
+-- города нет, и объект сам себе город. Засев один раз, при появлении
+-- колонки: дальше город, как и весь справочник, правит администратор.
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM information_schema.columns
+                   WHERE table_schema = current_schema()
+                     AND table_name = 'site' AND column_name = 'city') THEN
+        ALTER TABLE site ADD COLUMN city text;
+        UPDATE site SET city = 'Memphis' WHERE id IN ('TULANE', 'MELTECH');
+    END IF;
+END $$;
+
+CREATE OR REPLACE FUNCTION site_city(p_site text)
+RETURNS text LANGUAGE sql STABLE AS $$
+    SELECT COALESCE((SELECT s.city FROM site s WHERE s.id = p_site), p_site)
+$$;
+
 -- Сколько пассажиров нужно, чтобы день засчитался в доплату. По умолчанию
 -- два; объект может требовать больше (Childress — трое с 19.10.2026).
 -- История, а не колонка в site: пересчёт прошлой недели должен идти по

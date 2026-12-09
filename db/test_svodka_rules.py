@@ -35,7 +35,11 @@ def db(pg, monkeypatch):
         conn.execute("TRUNCATE carpool, presence, carpool_snapshot, person,"
                      " payout_rule RESTART IDENTITY CASCADE")
         conn.execute("INSERT INTO site (id, name) VALUES ('CHILDRESS', 'Childress'),"
-                     " ('TULANE', 'Tulane') ON CONFLICT DO NOTHING")
+                     " ('TULANE', 'Tulane'), ('MELTECH', 'Meltech'), ('BUFFALO', 'Buffalo'),"
+                     " ('BROWNSVILLE', 'Brownsville') ON CONFLICT DO NOTHING")
+        # Города как на рабочей базе (решение 12/09): Мемфис — Tulane и Meltech.
+        conn.execute("UPDATE site SET city = CASE WHEN id IN ('TULANE', 'MELTECH')"
+                     " THEN 'Memphis' END")
         conn.execute("INSERT INTO payout_rule (site_id, valid_from, min_passengers)"
                      " VALUES ('CHILDRESS', %s, 3)", (RULE_DAY,))
         yield World(conn)
@@ -183,3 +187,39 @@ def test_unmarked_list_uses_the_home_site_rule(db):
     names = [name for name, _ in info["unmarked"]]
     assert "Driver um3" in names
     assert "Driver um2" not in names
+
+
+# ─────────────────────────────── город объекта ───────────────────────────────
+
+SCHEMA = os.path.join(ROOT, "db", "schema.sql")
+
+
+def test_schema_puts_tulane_and_meltech_in_memphis_once(pg):
+    """Решение 12/09: Мемфис — это Tulane и Meltech, остальные объекты — свои
+    города. Город засевается один раз, при появлении колонки: дальше
+    справочником владеет администратор, и рестарт бота его правку не трогает."""
+    schema = open(SCHEMA, encoding="utf-8").read()
+    with psycopg.connect(pg, autocommit=True) as conn:
+        conn.execute("INSERT INTO site (id, name) VALUES ('TULANE', 'Tulane'),"
+                     " ('MELTECH', 'Meltech'), ('BUFFALO', 'Buffalo')"
+                     " ON CONFLICT DO NOTHING")
+        conn.execute("ALTER TABLE site DROP COLUMN IF EXISTS city")
+        conn.execute(schema)
+        city = dict(conn.execute(
+            "SELECT id, city FROM site WHERE id IN ('TULANE', 'MELTECH', 'BUFFALO')"))
+        assert city == {"TULANE": "Memphis", "MELTECH": "Memphis", "BUFFALO": None}
+
+        conn.execute("UPDATE site SET city = 'Elsewhere' WHERE id = 'MELTECH'")
+        conn.execute(schema)
+        assert conn.execute("SELECT city FROM site WHERE id = 'MELTECH'").fetchone()[0] == "Elsewhere"
+        conn.execute("UPDATE site SET city = 'Memphis' WHERE id = 'MELTECH'")
+
+
+def test_site_city_falls_back_to_the_site_itself(pg):
+    """Объект без города — сам себе город: Buffalo не равен Childress."""
+    with psycopg.connect(pg, autocommit=True) as conn:
+        conn.execute("INSERT INTO site (id, name, city) VALUES ('TULANE', 'Tulane', 'Memphis'),"
+                     " ('BUFFALO', 'Buffalo', NULL) ON CONFLICT (id) DO UPDATE SET city = EXCLUDED.city")
+        got = conn.execute("SELECT site_city('TULANE'), site_city('BUFFALO'),"
+                           " site_city('NOWHERE')").fetchone()
+    assert got == ("Memphis", "BUFFALO", "NOWHERE")
