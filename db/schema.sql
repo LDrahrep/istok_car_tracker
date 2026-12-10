@@ -170,6 +170,9 @@ CREATE TABLE IF NOT EXISTS person (
 -- 52 новых» ответить нечем: импорт трогает updated_at у всех строк сразу.
 -- У записей, созданных до появления колонки, дата будет датой миграции.
 ALTER TABLE person ADD COLUMN IF NOT EXISTS created_at timestamptz NOT NULL DEFAULT now();
+-- С какой даты известен current_site_id (отметка табеля или перевод по списку).
+-- Импорт старых табелей не возвращает человека на прежний объект (п.2, 12/10).
+ALTER TABLE person ADD COLUMN IF NOT EXISTS site_since date;
 
 CREATE INDEX IF NOT EXISTS person_site_idx ON person (current_site_id);
 CREATE INDEX IF NOT EXISTS person_shift_idx ON person (shift);

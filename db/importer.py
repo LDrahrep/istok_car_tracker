@@ -316,19 +316,25 @@ def parse_timesheet(values: Sequence[Sequence[object]], sheet_name: str,
     return out
 
 
-def latest_site_by_person(rows: Iterable[PresenceRow]) -> dict[str, str]:
-    """Текущий объект = объект самой свежей отметки.
-
-    Отсюда и берётся current_site_id: вести его руками не нужно, переезд
-    человека виден из табеля на следующий же день.
-    """
+def latest_mark_by_person(rows: Iterable[PresenceRow]) -> dict[str, tuple[date, str]]:
+    """name_key -> (дата, объект) самой свежей отметки."""
     best: dict[str, tuple[date, str]] = {}
     for r in rows:
         key = name_key(r.name)
         prev = best.get(key)
         if prev is None or r.work_date > prev[0]:
             best[key] = (r.work_date, r.site_id)
-    return {k: v[1] for k, v in best.items()}
+    return best
+
+
+def latest_site_by_person(rows: Iterable[PresenceRow]) -> dict[str, str]:
+    """Текущий объект = объект самой свежей отметки.
+
+    Отсюда и берётся current_site_id: вести его руками не нужно, переезд
+    человека виден из табеля на следующий же день. Но только если отметка
+    свежее даты, с которой объект известен (person.site_since, п.2).
+    """
+    return {k: v[1] for k, v in latest_mark_by_person(rows).items()}
 
 
 # ─────────────────── имена из табеля, которых нет в employees ───────────────────
@@ -413,6 +419,8 @@ class PersonRow:
     shift: str
     telegram_id: Optional[int]
     current_site_id: Optional[str]
+    # Дата отметки, по которой взят объект; None — объект не из табеля.
+    site_since: Optional[date] = None
 
 
 def build_people(
@@ -436,8 +444,13 @@ def build_people(
     а не терять на импорте.
     """
     presence = list(presence)
-    latest_site = latest_site_by_person(presence)
+    latest = latest_mark_by_person(presence)
     by_key: dict[str, PersonRow] = {}
+
+    def site_of(key: str, site: Optional[str]) -> tuple[Optional[str], Optional[date]]:
+        if key in latest:
+            return latest[key][1], latest[key][0]
+        return site, None
 
     def merge(full_name: str, shift: str, site: Optional[str]) -> None:
         key = name_key(full_name)
@@ -445,10 +458,11 @@ def build_people(
             return
         cur = by_key.get(key)
         if cur is None:
+            sid, since = site_of(key, site)
             by_key[key] = PersonRow(
                 full_name=full_name.strip(), name_key=key, shift=shift,
                 telegram_id=driver_tgids.get(key),
-                current_site_id=latest_site.get(key) or site,
+                current_site_id=sid, site_since=since,
             )
             return
         # Первое написание (из employees) не перезаписываем: HR-справочник
@@ -456,7 +470,7 @@ def build_people(
         if cur.shift == "unknown" and shift != "unknown":
             cur.shift = shift
         if cur.current_site_id is None:
-            cur.current_site_id = latest_site.get(key) or site
+            cur.current_site_id, cur.site_since = site_of(key, site)
 
     for raw_name, raw_shift in employees:
         shift, site = split_shift_and_site(raw_shift)

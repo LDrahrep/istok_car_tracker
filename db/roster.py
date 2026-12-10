@@ -71,8 +71,8 @@ WHERE telegram_id = ANY(%s) AND name_key <> ALL(%s)
 """
 
 PERSON_UPSERT = """
-INSERT INTO person (full_name, name_key, shift, telegram_id, current_site_id)
-VALUES (%s, %s, %s, %s, %s)
+INSERT INTO person (full_name, name_key, shift, telegram_id, current_site_id, site_since)
+VALUES (%s, %s, %s, %s, %s, %s)
 ON CONFLICT (name_key) DO UPDATE SET
     full_name       = EXCLUDED.full_name,
     -- 'unknown' не затирает уже известную смену: табель знает человека,
@@ -81,8 +81,19 @@ ON CONFLICT (name_key) DO UPDATE SET
                            THEN EXCLUDED.shift ELSE person.shift END,
     telegram_id     = COALESCE(EXCLUDED.telegram_id, person.telegram_id),
     -- Текущий объект следует за последней отметкой: переезд человека виден
-    -- из табеля, вести колонку руками не нужно (решение гриля №4).
-    current_site_id = COALESCE(EXCLUDED.current_site_id, person.current_site_id),
+    -- из табеля, вести колонку руками не нужно (решение гриля №4). Но старый
+    -- табель не отменяет более поздний перевод по списку (п.2, 12/07: 131
+    -- человек): отметка должна быть свежее person.site_since.
+    current_site_id = CASE
+        WHEN EXCLUDED.current_site_id IS NULL THEN person.current_site_id
+        WHEN person.site_since IS NULL OR EXCLUDED.site_since > person.site_since
+            THEN EXCLUDED.current_site_id
+        ELSE person.current_site_id END,
+    site_since = CASE
+        WHEN EXCLUDED.current_site_id IS NULL THEN person.site_since
+        WHEN person.site_since IS NULL OR EXCLUDED.site_since > person.site_since
+            THEN EXCLUDED.site_since
+        ELSE person.site_since END,
     updated_at      = now()
 """
 
@@ -260,7 +271,7 @@ def import_roster(sheets, *, drivers_sheet: str,
 
                 cur.executemany(PERSON_UPSERT, [
                     (p.full_name, p.name_key, p.shift, p.telegram_id,
-                     p.current_site_id)
+                     p.current_site_id, p.site_since)
                     for p in people
                 ])
 
