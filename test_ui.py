@@ -533,3 +533,18 @@ def test_delta_sign_is_readable():
     assert _delta(21) == "+21"
     assert _delta(-4) == "−4"
     assert _delta(0) == "без изменений"
+
+
+# С 11/24 (12ea650) недельная проверка ждёт ответа и список не стирает.
+# Справка водителя до 12/10 обещала «сутки — список очистится».
+HELP_NO_CLEAR = {"ru": ("очистится", "сутки"), "en": ("is cleared", "24 hours"),
+                 "es": ("se borrará", "24 horas"), "tg": ("тоза мешавад", "24 соат"),
+                 "uz": ("tozalanadi", "24 soat")}
+
+
+def test_driver_help_does_not_promise_clearing():
+    for name, mod in ALL_LOCALES:
+        text = mod.STRINGS["help.driver"]
+        for phrase in HELP_NO_CLEAR[name]:
+            assert phrase not in text, (name, phrase)
+        assert "2" in text, name   # напоминание через 2 часа остаётся
