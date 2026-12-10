@@ -101,6 +101,7 @@ STRINGS = {
     "passengers.saved": "✅ Passengers saved.",
     "passengers.threshold_reached": f"🚗 You now have {{count}} passengers in your car — your driver days count from {{date}}.\nIf you drove these people before but only added them now, message {_ADMIN}.",
     "passengers.skipped": '⛔ Not added:\n{names}',
+    "passengers.notes": "⚠️ Check:\n{names}",
     "passengers.shift_cleanup": "⚠️ Passengers removed because of a shift change:\n{names}",
     "passengers.auto_unlink_notice": "ℹ️ {name} left your carpool — they drive their own passengers now.\n\n{remaining}\n\nYou can add new passengers via \"{button}\".",
     "passengers.nothing_added": "ℹ️ Couldn't add anyone.",
@@ -122,6 +123,8 @@ STRINGS = {
     "passenger_warning.is_active_driver": "• {name}: is a driver with their own passengers, so they can't be added.",
     "passenger_warning.blocked": f"• {{name}}: can't be added without approval. If this person really rides with you, message {_ADMIN}.",
     "passenger_warning.unlinked": f"• {{name}}: this person was removed from your car, so you can only add them back with approval. If they really ride with you, message {_ADMIN}.",
+    "passenger_warning.stale": "• {name}: no timesheet marks since {since} — days with this person won't count until they clock in.",
+    "passenger_warning.stale_suggest": "• {name}: no timesheet marks since {since}. Did you mean: {suggestions}? If so, remove this person and add the right one.",
     "passenger_warning.too_many": "• Maximum 4 passengers — the rest are ignored.",
 
     # ===== Remove passenger =====

@@ -781,6 +781,55 @@ class SheetManager:
 
         return holds.keys_for(driver_tgid)
 
+    def passenger_last_marks(self, keys: list[str]):
+        """Отметки табеля для предупреждения «давно без отметок». Сбой — None."""
+        from db import read
+
+        try:
+            return read.last_marks(keys)
+        except Exception:
+            logger.exception("passenger_last_marks: база недоступна, проверка пропущена")
+            return None
+
+    # Сколько дней без отметок (от последнего дня табеля в базе) — «давно».
+    STALE_DAYS = 14
+
+    def stale_warnings(self, valid: list, all_employees: list, driver_shift) -> list[Reason]:
+        """П.8: пассажир раньше отмечался, а последние две недели — нет.
+
+        Чаще всего водитель выбрал не того человека с похожим именем
+        (Akhmadzhon вместо Akmaldzhon, 11/23). Предлагаем похожих из своей смены,
+        у кого отметки свежие. Не отказ — водитель мог и правда взять человека.
+        """
+        from db.importer import name_key
+
+        if not valid:
+            return []
+        options = {}
+        for emp in valid:
+            others = [e for e in all_employees if name_key(e.name) != name_key(emp.name)]
+            options[emp.name] = suggest_names(emp.name, others, driver_shift)[0]
+        keys = {name_key(e.name) for e in valid} | {
+            name_key(n) for opts in options.values() for n in opts}
+        res = self.passenger_last_marks(sorted(keys))
+        if not res:
+            return []
+        ref, last = res
+        fresh = lambda d: d is not None and (ref - d).days <= self.STALE_DAYS
+        out = []
+        for emp in valid:
+            d = last.get(name_key(emp.name))
+            if d is None or fresh(d):
+                continue
+            similar = [n for n in options[emp.name] if fresh(last.get(name_key(n)))][:3]
+            params = {"name": emp.name, "since": d.strftime("%m/%d")}
+            if similar:
+                out.append(Reason("passenger_warning.stale_suggest",
+                                  {**params, "suggestions": ", ".join(similar)}))
+            else:
+                out.append(Reason("passenger_warning.stale", params))
+        return out
+
     def validate_passengers(
         self, driver_tgid: int, names: list[str]
     ) -> tuple[list[Employee], list[Reason], list[Reason]]:
@@ -1048,6 +1097,7 @@ class SheetManager:
             errors.append(Reason("validate.nobody_added"))
 
 
+        warnings.extend(self.stale_warnings(valid, all_employees, driver_shift))
         return valid, errors, warnings
 
     # =========================

@@ -108,6 +108,7 @@ STRINGS = {
     "passengers.saved": "✅ Yoʻlovchilar saqlandi.",
     "passengers.threshold_reached": f"🚗 Endi mashinangizda {{count}} ta yoʻlovchi bor — {{date}} dan boshlab haydovchilik kunlaringiz hisoblanadi.\nAgar bu odamlarni oldin ham olib yurgan boʻlsangiz-u, faqat hozir qoʻshgan boʻlsangiz, {_ADMIN} ga yozing.",
     "passengers.skipped": '⛔ Qoʻshilmadi:\n{names}',
+    "passengers.notes": "⚠️ Tekshiring:\n{names}",
     "passengers.shift_cleanup": "⚠️ Smena oʻzgargani uchun yoʻlovchilar olib tashlandi:\n{names}",
     "passengers.auto_unlink_notice": "ℹ️ {name} mashinangizdan ketdi — endi oʻz yoʻlovchilarini olib boradi.\n\n{remaining}\n\nYangi yoʻlovchilarni \"{button}\" orqali qoʻshishingiz mumkin.",
     "passengers.nothing_added": "ℹ️ Hech kim qoʻshilmadi.",
@@ -129,6 +130,8 @@ STRINGS = {
     "passenger_warning.is_active_driver": "• {name}: oʻz yoʻlovchilari bor haydovchi, qoʻshib boʻlmaydi.",
     "passenger_warning.blocked": f"• {{name}}: ruxsatsiz qoʻshib boʻlmaydi. Agar bu kishi haqiqatan siz bilan yursa — {_ADMIN}-ga yozing.",
     "passenger_warning.unlinked": f"• {{name}}: u mashinangizdan chiqarildi, qayta faqat ruxsat bilan qoʻshish mumkin. Agar u haqiqatan siz bilan yursa — {_ADMIN}-ga yozing.",
+    "passenger_warning.stale": "• {name}: {since} dan beri tabelda belgi yoʻq — u belgilanmaguncha u bilan kunlar hisoblanmaydi.",
+    "passenger_warning.stale_suggest": "• {name}: {since} dan beri tabelda belgi yoʻq. Balki {suggestions} nazarda tutilgandir? Unda uni olib tashlab, kerakli kishini qoʻshing.",
     "passenger_warning.too_many": "• Koʻpi bilan 4 yoʻlovchi — qolganlari hisobga olinmaydi.",
 
     # ===== Remove passenger =====

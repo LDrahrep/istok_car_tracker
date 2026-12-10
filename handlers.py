@@ -873,6 +873,8 @@ class BotHandlers:
             out.append(text)
         return out
 
+    NOTE_CODES = ("passenger_warning.stale", "passenger_warning.stale_suggest")
+
     @staticmethod
     def _suggested_options(warnings) -> list[str]:
         return [o for r in warnings if r.code == "passenger_warning.not_found_suggest"
@@ -893,6 +895,10 @@ class BotHandlers:
         names = split_passenger_names(update.effective_message.text)
 
         valid, errors, warnings = self.sheets.validate_passengers(tg_id, names)
+        # П.8: «давно без отметок» — пассажир вписан, это подсказка водителю,
+        # а не отказ: ни в «Не добавлены», ни в админ-чат.
+        notes = [w for w in warnings if w.code in self.NOTE_CODES]
+        warnings = [w for w in warnings if w.code not in self.NOTE_CODES]
         await self._report_refusals(context, update, names, errors + warnings)
         options = self._suggested_options(warnings)
 
@@ -1012,6 +1018,9 @@ class BotHandlers:
         if warnings:
             parts.append(t("passengers.skipped", tg_id=tg_id,
                            names="\n".join(self._render_reasons(warnings, tg_id))))
+        if notes:
+            parts.append(t("passengers.notes", tg_id=tg_id,
+                           names="\n".join(self._render_reasons(notes, tg_id))))
 
         await self._weekly_answered_by_edit(context, update, tg_id)
 

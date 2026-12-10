@@ -176,3 +176,32 @@ def driver_threshold(telegram_id: int, name: str, day: date) -> Optional[int]:
         cur.execute(THRESHOLD_SQL, (day, telegram_id, name_key(name or ""), telegram_id))
         row = cur.fetchone()
     return int(row[0]) if row else None
+
+
+LAST_MARKS_SQL = """
+SELECT (SELECT max(work_date) FROM presence),
+       p.name_key, max(pr.work_date)
+FROM person p JOIN presence pr ON pr.person_id = p.id
+WHERE p.name_key = ANY(%s)
+GROUP BY p.name_key
+"""
+
+
+def last_marks(keys: list[str]):
+    """(последний день табеля в базе, {name_key: последняя отметка}) или None.
+
+    Для предупреждения водителю (п.8): «давно без отметок» меряется от
+    последнего загруженного дня, а не от сегодня — табели грузятся раз в
+    неделю-две, и иначе предупреждали бы всех подряд.
+    """
+    from .store import _connect, enabled as db_enabled
+
+    if not db_enabled() or not keys:
+        return None
+    with _connect() as conn, conn.cursor() as cur:
+        cur.execute("SELECT max(work_date) FROM presence")
+        ref = cur.fetchone()[0]
+        if ref is None:
+            return None
+        cur.execute(LAST_MARKS_SQL, (list(keys),))
+        return ref, {k: d for _, k, d in cur.fetchall()}

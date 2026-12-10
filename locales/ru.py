@@ -101,6 +101,7 @@ STRINGS = {
     "passengers.saved": "✅ Пассажиры сохранены.",
     "passengers.threshold_reached": f"🚗 У тебя в машине {{count}} пассажира — с {{date}} тебе засчитываются водительские дни.\nЕсли ты возил этих людей и раньше, а добавил только сейчас, напиши {_ADMIN}.",
     "passengers.skipped": '⛔ Не добавлены:\n{names}',
+    "passengers.notes": "⚠️ Проверь:\n{names}",
     "passengers.shift_cleanup": "⚠️ Пассажиры удалены из-за смены Shift:\n{names}",
     "passengers.auto_unlink_notice": "ℹ️ Пассажир {name} убран из твоего списка: теперь он сам возит пассажиров.\n\n{remaining}\n\nНовых пассажиров можно добавить через «{button}».",
     "passengers.nothing_added": "ℹ️ Никого не удалось добавить.",
@@ -122,6 +123,8 @@ STRINGS = {
     "passenger_warning.is_active_driver": "• {name}: это водитель со своими пассажирами, поэтому добавить нельзя.",
     "passenger_warning.blocked": f"• {{name}}: без разрешения добавить нельзя. Если этот человек правда ездит с тобой — напиши {_ADMIN}.",
     "passenger_warning.unlinked": f"• {{name}}: его открепили от тебя, вписать снова можно только с разрешения. Если он правда ездит с тобой — напиши {_ADMIN}.",
+    "passenger_warning.stale": "• {name}: в табеле нет отметок с {since} — дни с ним не засчитаются, пока он не отмечается.",
+    "passenger_warning.stale_suggest": "• {name}: в табеле нет отметок с {since}. Может, ты имел в виду: {suggestions}? Тогда убери его и впиши нужного.",
     "passenger_warning.too_many": "• Максимум 4 пассажира — лишних не добавлю.",
 
     # ===== Remove passenger =====

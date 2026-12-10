@@ -108,6 +108,7 @@ STRINGS = {
     "passengers.saved": "✅ Мусофирон сабт шуданд.",
     "passengers.threshold_reached": f"🚗 Ҳоло дар мошини шумо {{count}} мусофир ҳаст — аз {{date}} рӯзҳои ронандагии шумо ҳисоб мешаванд.\nАгар ин одамонро пештар ҳам мебурдед, вале ҳозир илова кардед, ба {_ADMIN} нависед.",
     "passengers.skipped": '⛔ Илова нашуданд:\n{names}',
+    "passengers.notes": "⚠️ Санҷед:\n{names}",
     "passengers.shift_cleanup": "⚠️ Мусофирон аз сабаби тағйири басти корӣ хориҷ шуданд:\n{names}",
     "passengers.auto_unlink_notice": "ℹ️ {name} аз мошини шумо рафт — ҳоло худаш мусофирони худро мебарад.\n\n{remaining}\n\nМусофирони навро бо тугмаи \"{button}\" илова кунед.",
     "passengers.nothing_added": "ℹ️ Касе илова нашуд.",
@@ -129,6 +130,8 @@ STRINGS = {
     "passenger_warning.is_active_driver": "• {name}: ронанда аст ва мусофирони худро дорад, илова кардан мумкин нест.",
     "passenger_warning.blocked": f"• {{name}}: бе иҷозат илова кардан мумкин нест. Агар ин шахс воқеан бо шумо равад — ба {_ADMIN} нависед.",
     "passenger_warning.unlinked": f"• {{name}}: ӯро аз мошини шумо хориҷ карданд, дубора танҳо бо иҷозат илова кардан мумкин аст. Агар ӯ воқеан бо шумо равад — ба {_ADMIN} нависед.",
+    "passenger_warning.stale": "• {name}: аз {since} дар табел қайд нест — то қайд шуданаш рӯзҳо бо ӯ ҳисоб намешаванд.",
+    "passenger_warning.stale_suggest": "• {name}: аз {since} дар табел қайд нест. Шояд шумо {suggestions}-ро дар назар доштед? Пас ӯро хориҷ карда, шахси дурустро илова кунед.",
     "passenger_warning.too_many": "• Ҳадди аксар 4 мусофир — боқиро илова намекунам.",
 
     # ===== Remove passenger =====

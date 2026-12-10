@@ -108,6 +108,7 @@ STRINGS = {
     "passengers.saved": "✅ Pasajeros guardados.",
     "passengers.threshold_reached": f"🚗 Ya tienes {{count}} pasajeros en tu auto: tus días de conductor cuentan desde el {{date}}.\nSi ya llevabas a estas personas antes y las agregaste recién ahora, escribe a {_ADMIN}.",
     "passengers.skipped": "⛔ No se agregó a:\n{names}",
+    "passengers.notes": "⚠️ Revisa:\n{names}",
     "passengers.shift_cleanup": "⚠️ Se quitaron estos pasajeros por cambio de turno:\n{names}",
     "passengers.auto_unlink_notice": "ℹ️ {name} ya no va contigo: ahora lleva a sus propios pasajeros.\n\n{remaining}\n\nPuedes agregar pasajeros nuevos con \"{button}\".",
     "passengers.nothing_added": "ℹ️ No se pudo agregar a nadie.",
@@ -129,6 +130,8 @@ STRINGS = {
     "passenger_warning.is_active_driver": "• {name}: ya lleva a sus propios pasajeros, así que no puedes agregar a esta persona.",
     "passenger_warning.blocked": f"• {{name}}: no se puede agregar sin aprobación. Si esta persona de verdad viaja contigo, escribe a {_ADMIN}.",
     "passenger_warning.unlinked": f"• {{name}}: esta persona fue quitada de tu auto; solo puedes volver a agregarla con aprobación. Si de verdad viaja contigo, escribe a {_ADMIN}.",
+    "passenger_warning.stale": "• {name}: sin marcas en el registro desde el {since}; los días con esta persona no contarán hasta que marque.",
+    "passenger_warning.stale_suggest": "• {name}: sin marcas en el registro desde el {since}. ¿Quisiste decir: {suggestions}? Si es así, quítala y agrega a la persona correcta.",
     "passenger_warning.too_many": "• Máximo 4 pasajeros: el resto se ignora.",
 
     # ===== Remove passenger =====
