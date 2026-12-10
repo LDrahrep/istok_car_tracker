@@ -29,7 +29,13 @@ ON CONFLICT (name_key) DO UPDATE SET updated_at = now()
 RETURNING id
 """
 
-CLEAR_DAY = "DELETE FROM carpool WHERE ride_date = %s AND driver_id = %s"
+# Ручные строки админа (source='admin') — решение человека: правка карточки
+# их не стирает (12/10/2026 так пропал Saifullin Timur у Vadzim Papko).
+CLEAR_DAY = ("DELETE FROM carpool WHERE ride_date = %s AND driver_id = %s"
+             " AND source <> 'admin'")
+
+ADMIN_ROWS = ("SELECT passenger_id, seat FROM carpool"
+              " WHERE ride_date = %s AND driver_id = %s AND source = 'admin'")
 
 INSERT_LINK = """
 INSERT INTO carpool (ride_date, driver_id, passenger_id, seat, source)
@@ -84,15 +90,28 @@ def sync_carpool(tg_id: int, driver_name: str, passengers: Iterable[str],
                 )
 
                 cur.execute(CLEAR_DAY, (day, driver_id))
+                cur.execute(ADMIN_ROWS, (day, driver_id))
+                admin = dict(cur.fetchall())          # пассажир -> место
+                taken = set(admin.values())
                 written, skipped = 0, []
-                for seat, name in enumerate(passengers[:4], start=1):
+                for col, name in enumerate(passengers[:4], start=1):
                     pid = _person_id(cur, name)
                     if pid is None or pid == driver_id:
                         skipped.append(name)
                         continue
+                    if pid in admin:                  # уже записан админом
+                        continue
+                    # Место = колонка PassengerN; занято ручной строкой — первое свободное.
+                    seat = col if col not in taken else next(
+                        (s for s in range(1, 5) if s not in taken), None)
+                    if seat is None:
+                        skipped.append(name)
+                        continue
                     cur.execute(INSERT_LINK, (day, driver_id, pid, seat, source))
                     written += cur.rowcount
-                    if cur.rowcount == 0:
+                    if cur.rowcount:
+                        taken.add(seat)
+                    else:
                         # Пассажира уже везёт кто-то другой в этот день:
                         # первичный ключ (дата, пассажир) не даст записать.
                         skipped.append(name)
