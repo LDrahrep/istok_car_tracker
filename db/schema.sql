@@ -353,3 +353,17 @@ CREATE TABLE IF NOT EXISTS passenger_block (
     blocked_by  text        NOT NULL DEFAULT '',
     blocked_at  timestamptz NOT NULL DEFAULT now()
 );
+
+-- Открепление админом (п.5 недочётов, 12/10): водитель вписывал открепленного
+-- пассажира обратно через 1–2 часа (7 пар за 31 день). Пара «водитель —
+-- пассажир» держится, пока админ не разрешит (/allow <имя>); другие водители
+-- вписывают этого человека как обычно. Ключ водителя — telegram_id (с ним
+-- приходит запрос), пассажира — name_key, как у passenger_block.
+CREATE TABLE IF NOT EXISTS unlink_hold (
+    driver_tg   bigint      NOT NULL,
+    name_key    text        NOT NULL,
+    full_name   text        NOT NULL,
+    held_by     text        NOT NULL DEFAULT '',
+    held_at     timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (driver_tg, name_key)
+);

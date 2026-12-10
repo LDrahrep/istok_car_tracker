@@ -194,18 +194,20 @@ def test_block_without_args_lists_current_blocks(monkeypatch):
 
 
 def test_allow_lifts_and_reports(monkeypatch):
-    from db import blocks
+    from db import blocks, holds
 
     monkeypatch.setattr(blocks, "remove", lambda name, by="admin": "Ali Shonazarov")
+    monkeypatch.setattr(holds, "release", lambda name, by="admin": 0)
     h, sent = _bot()
     asyncio.run(h.allow_command(_update(), _ctx("Ali", "Shonazarov")))
     assert "Ali Shonazarov" in sent[0] and "можно" in sent[0]
 
 
 def test_allow_when_nothing_was_blocked(monkeypatch):
-    from db import blocks
+    from db import blocks, holds
 
     monkeypatch.setattr(blocks, "remove", lambda name, by="admin": None)
+    monkeypatch.setattr(holds, "release", lambda name, by="admin": 0)
     h, sent = _bot()
     asyncio.run(h.allow_command(_update(), _ctx("Ali", "Shonazarov")))
     assert "не было" in sent[0]
@@ -246,3 +248,33 @@ def test_import_report_caps_the_list():
     text = "\n".join(H._unknown_names_lines(many))
     assert "Person 09" in text and "Person 10" not in text
     assert "ещё 5" in text
+
+
+# ─────────────────────── /unlink держит пару до /allow (п.5) ───────────────────────
+
+def test_unlink_remembers_the_driver_until_allow(monkeypatch):
+    from db import holds
+
+    seen = {}
+    monkeypatch.setattr(holds, "add", lambda tg, name, *, by="admin", driver="": seen.update(
+        tg=tg, name=name, by=by, driver=driver))
+    h, sent = _bot(SimpleNamespace(
+        unlink_passenger_everywhere=lambda name, except_tgid: (555, "Vadzim Papko")))
+
+    async def _notify(*a, **k):
+        return True
+
+    h._notify_driver_unlinked = _notify
+    asyncio.run(h.unlink_command(_update(), _ctx("Saifullin", "Timur")))
+    assert seen == {"tg": 555, "name": "Saifullin Timur", "by": f"admin:{ADMIN_ID}", "driver": "Vadzim Papko"}
+    assert "/allow Saifullin Timur" in sent[0]
+
+
+def test_allow_releases_unlink_holds(monkeypatch):
+    from db import blocks, holds
+
+    monkeypatch.setattr(blocks, "remove", lambda name, by="admin": None)
+    monkeypatch.setattr(holds, "release", lambda name, by="admin": 2)
+    h, sent = _bot()
+    asyncio.run(h.allow_command(_update(), _ctx("Saifullin", "Timur")))
+    assert "не было" not in sent[0] and "2" in sent[0]

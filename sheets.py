@@ -775,6 +775,12 @@ class SheetManager:
 
         return blocks.keys()
 
+    def held_passenger_keys(self, driver_tgid: int) -> set[str]:
+        """Кого админ открепил от этого водителя (name_key). Без базы — никого."""
+        from db import holds
+
+        return holds.keys_for(driver_tgid)
+
     def validate_passengers(
         self, driver_tgid: int, names: list[str]
     ) -> tuple[list[Employee], list[Reason], list[Reason]]:
@@ -875,6 +881,7 @@ class SheetManager:
         seen = set()
         # Запреты читаются лениво: сообщение из одних опечаток базу не трогает.
         blocked: Optional[set[str]] = None
+        held: Optional[set[str]] = None
         from db.importer import name_key
 
         for raw in names:
@@ -938,6 +945,13 @@ class SheetManager:
                 blocked = self.blocked_passenger_keys()
             if blocked and name_key(emp.name) in blocked:
                 warnings.append(Reason("passenger_warning.blocked", {"name": emp.name}))
+                continue
+
+            # Открепил админ от этого водителя — обратно только после /allow.
+            if held is None:
+                held = self.held_passenger_keys(driver_tgid)
+            if held and name_key(emp.name) in held:
+                warnings.append(Reason("passenger_warning.unlinked", {"name": emp.name}))
                 continue
 
             # Проверка смены

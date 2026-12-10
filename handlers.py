@@ -1905,7 +1905,8 @@ class BotHandlers:
             await self._reply(
                 update,
                 "/unlink <имя пассажира>\n\n"
-                "Освобождает человека: его сможет записать другой водитель.",
+                "Освобождает человека: его сможет записать другой водитель.\n"
+                "Этот же водитель впишет его снова только после /allow <имя>.",
                 reply_markup=self.kb_main(uid),
             )
             return
@@ -1929,6 +1930,16 @@ class BotHandlers:
             return
 
         tg_id, водитель = hit
+        # П.5: водитель вписывал открепленного обратно через 1–2 часа —
+        # пара держится до /allow. Сбой записи не отменяет открепление.
+        from db import holds
+
+        try:
+            await asyncio.to_thread(holds.add, tg_id, name, by=f"admin:{uid}", driver=водитель)
+            held = True
+        except Exception:
+            logger.exception("unlink hold failed")
+            held = False
         delivered = await self._notify_driver_unlinked(
             context, tg_id, "unlink.driver_notice", passenger=name)
         await self.log_admin(
@@ -1939,10 +1950,12 @@ class BotHandlers:
         notice = ("Водителю отправлено уведомление." if delivered else
                   "⚠️ Водителю не удалось отправить уведомление — возможно, он"
                   " заблокировал бота. Предупредите его сами.")
+        hold_note = (f"Сам {водитель} впишет его снова только после /allow {name}." if held else
+                     "⚠️ Запомнить открепление не удалось — водитель может вписать его обратно.")
         await self._reply(
             update,
             f"✅ «{name}» откреплён от водителя {водитель}.\n\n{notice}\n\n"
-            "Теперь его может записать любой другой.",
+            f"Теперь его может записать любой другой. {hold_note}",
             reply_markup=self.kb_main(uid),
         )
 
@@ -2010,26 +2023,32 @@ class BotHandlers:
         if uid not in self.config.ADMIN_USER_IDS:
             return
 
-        from db import blocks
+        from db import blocks, holds
 
         name = " ".join(context.args or []).strip()
         if not name:
             await self._reply(
-                update, "/allow <имя>\n\nСнимает запрет /block: человека снова можно вписывать.",
+                update, "/allow <имя>\n\nСнимает запрет /block и открепления /unlink:"
+                " человека снова можно вписывать.",
                 reply_markup=self.kb_main(uid))
             return
         try:
             full = await asyncio.to_thread(blocks.remove, name, by=f"admin:{uid}")
+            released = await asyncio.to_thread(holds.release, name, by=f"admin:{uid}")
         except Exception as e:
             logger.exception("allow failed")
             await self._reply(update, f"❌ Ошибка: {e}", reply_markup=self.kb_main(uid))
             return
-        if not full:
+        if not full and not released:
             await self._reply(update, f"На «{name}» запрета не было.",
                               reply_markup=self.kb_main(uid))
             return
-        await self.log_admin(context, "Passenger allowed", full, update)
-        await self._reply(update, f"✅ «{full}» снова можно вписывать.",
+        who = full or name
+        await self.log_admin(context, "Passenger allowed",
+                             f"{who} (откреплений снято: {released})", update)
+        note = (f"\nСнято откреплений: {released} — прежние водители снова могут его вписать."
+                if released else "")
+        await self._reply(update, f"✅ «{who}» снова можно вписывать.{note}",
                           reply_markup=self.kb_main(uid))
 
     async def db_status_command(self, update: Update, context: ContextTypes.DEFAULT_TYPE):

@@ -128,6 +128,7 @@ STRINGS = {
     "passenger_warning.already_yours": "• {name}: аллакай бо шумо аст.",
     "passenger_warning.is_active_driver": "• {name}: ронанда аст ва мусофирони худро дорад, илова кардан мумкин нест.",
     "passenger_warning.blocked": f"• {{name}}: бе иҷозат илова кардан мумкин нест. Агар ин шахс воқеан бо шумо равад — ба {_ADMIN} нависед.",
+    "passenger_warning.unlinked": f"• {{name}}: ӯро аз мошини шумо хориҷ карданд, дубора танҳо бо иҷозат илова кардан мумкин аст. Агар ӯ воқеан бо шумо равад — ба {_ADMIN} нависед.",
     "passenger_warning.too_many": "• Ҳадди аксар 4 мусофир — боқиро илова намекунам.",
 
     # ===== Remove passenger =====

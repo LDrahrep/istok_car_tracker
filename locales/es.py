@@ -128,6 +128,7 @@ STRINGS = {
     "passenger_warning.already_yours": "• {name}: ya está en tu lista.",
     "passenger_warning.is_active_driver": "• {name}: ya lleva a sus propios pasajeros, así que no puedes agregar a esta persona.",
     "passenger_warning.blocked": f"• {{name}}: no se puede agregar sin aprobación. Si esta persona de verdad viaja contigo, escribe a {_ADMIN}.",
+    "passenger_warning.unlinked": f"• {{name}}: esta persona fue quitada de tu auto; solo puedes volver a agregarla con aprobación. Si de verdad viaja contigo, escribe a {_ADMIN}.",
     "passenger_warning.too_many": "• Máximo 4 pasajeros: el resto se ignora.",
 
     # ===== Remove passenger =====

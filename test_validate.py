@@ -17,10 +17,12 @@ DRIVER = Driver(name="Aldar Rakshaev", tg_id=111, shift="Day")
 
 
 def mgr(driver=DRIVER, employees=(), *, drivers_by_name=None,
-        own_counts=None, carpool=None, sheet_employees=None, blocked=()):
+        own_counts=None, carpool=None, sheet_employees=None, blocked=(), held=None):
     m = SheetManager.__new__(SheetManager)
     # Запрет админа: ключи имён (db.importer.name_key), как их отдаёт база.
     m.blocked_passenger_keys = lambda: set(blocked)
+    # Открепление админом: {tg водителя: {ключи пассажиров}}.
+    m.held_passenger_keys = lambda tg: set((held or {}).get(tg, ()))
     employees = list(employees)
     m.get_driver = lambda tg: driver
     m.get_all_employees = lambda: employees
@@ -379,3 +381,30 @@ def test_without_blocks_nothing_changes():
     valid, _, warnings = mgr(employees=[_emp("Badma Matsakov")], blocked=set()
                              ).validate_passengers(111, ["Badma Matsakov"])
     assert [e.name for e in valid] == ["Badma Matsakov"] and not warnings
+
+
+# ─────────────────────── открепление админом (п.5) ───────────────────────
+# 7 пар за 31 день: админ открепил, водитель через 1–2 часа вписал обратно.
+
+def test_driver_cannot_readd_passenger_unlinked_by_admin():
+    valid, errors, warnings = mgr(
+        employees=[_emp("Chingiz Churiumov")], held={111: {"chingiz churiumov"}},
+    ).validate_passengers(111, ["Chingiz Churiumov"])
+    assert not valid
+    assert codes(warnings) == ["passenger_warning.unlinked"]
+    assert warnings[0].params["name"] == "Chingiz Churiumov"
+
+
+def test_other_driver_can_take_unlinked_passenger():
+    """Открепление освобождает человека для других водителей."""
+    valid, _, warnings = mgr(
+        employees=[_emp("Chingiz Churiumov")], held={999: {"chingiz churiumov"}},
+    ).validate_passengers(111, ["Chingiz Churiumov"])
+    assert [e.name for e in valid] == ["Chingiz Churiumov"] and not warnings
+
+
+def test_unlink_hold_survives_reversed_name():
+    _, _, warnings = mgr(
+        employees=[_emp("Chingiz Churiumov")], held={111: {"chingiz churiumov"}},
+    ).validate_passengers(111, ["CHURIUMOV chingiz"])
+    assert codes(warnings) == ["passenger_warning.unlinked"]

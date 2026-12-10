@@ -121,6 +121,7 @@ STRINGS = {
     "passenger_warning.already_yours": "• {name}: уже в твоём списке.",
     "passenger_warning.is_active_driver": "• {name}: это водитель со своими пассажирами, поэтому добавить нельзя.",
     "passenger_warning.blocked": f"• {{name}}: без разрешения добавить нельзя. Если этот человек правда ездит с тобой — напиши {_ADMIN}.",
+    "passenger_warning.unlinked": f"• {{name}}: его открепили от тебя, вписать снова можно только с разрешения. Если он правда ездит с тобой — напиши {_ADMIN}.",
     "passenger_warning.too_many": "• Максимум 4 пассажира — лишних не добавлю.",
 
     # ===== Remove passenger =====
