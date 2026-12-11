@@ -34,7 +34,7 @@ STRINGS = {
     'unlink.nobody_left': 'Hozir yoʻlovchingiz yoʻq.',
     'validate.taken_hint': 'Sizning mashinangizga oʻtishi uchun: 1) u botda "{button}" tugmasini bossin, 2) siz uni qayta qoʻshing.',
     'help.header': '❓ Botdan qanday foydalanish',
-    'help.driver': "Siz haydovchilar roʻyxatidasiz.\n\n👥 Yoʻlovchi qoʻshish — olib boradigan odamlaringizni yozing. 4 tagacha, har biri alohida qatorda.\n🧑\u200d🤝\u200d🧑 Yoʻlovchini oʻchirish — kimnidir roʻyxatdan olib tashlang.\n📋 Mening maʼlumotlarim — maʼlumotlaringiz va hozirgi roʻyxat.\n🔍 Haydovchi topish — shahar yoki shtat boʻyicha boshqa haydovchilar.\n🛑 Haydovchilikni toʻxtatish — agar endi yoʻlovchi olib bormasangiz.\n\n⏰ Haftada bir marta roʻyxat toʻgʻriligini soʻrayman:\n1. Hammasi toʻgʻri — \"✅ Ha\" deb javob bering.\n2. Nimadir oʻzgardi — \"❌ Yoʻq\" tugmasini bosing, keyin roʻyxatni \"🧑\u200d🤝\u200d🧑 Yoʻlovchini oʻchirish\" va \"👥 Yoʻlovchi qoʻshish\" tugmalari bilan tuzating.\n2 soat ichida javob boʻlmasa — eslataman; javob boʻlmasa ham roʻyxat tozalanmaydi.\n\n💰 Agar siz tabelda belgilangan boʻlsangiz va roʻyxatda kamida ikkita yoʻlovchi boʻlsa (Childressda — uchta), kun hisobga olinadi.",
+    'help.driver': "Siz haydovchilar roʻyxatidasiz.\n\n👥 Yoʻlovchi qoʻshish — olib boradigan odamlaringizni yozing. 6 tagacha, har biri alohida qatorda.\n🧑\u200d🤝\u200d🧑 Yoʻlovchini oʻchirish — kimnidir roʻyxatdan olib tashlang.\n📋 Mening maʼlumotlarim — maʼlumotlaringiz va hozirgi roʻyxat.\n🔍 Haydovchi topish — shahar yoki shtat boʻyicha boshqa haydovchilar.\n🛑 Haydovchilikni toʻxtatish — agar endi yoʻlovchi olib bormasangiz.\n\n⏰ Haftada bir marta roʻyxat toʻgʻriligini soʻrayman:\n1. Hammasi toʻgʻri — \"✅ Ha\" deb javob bering.\n2. Nimadir oʻzgardi — \"❌ Yoʻq\" tugmasini bosing, keyin roʻyxatni \"🧑\u200d🤝\u200d🧑 Yoʻlovchini oʻchirish\" va \"👥 Yoʻlovchi qoʻshish\" tugmalari bilan tuzating.\n2 soat ichida javob boʻlmasa — eslataman; javob boʻlmasa ham roʻyxat tozalanmaydi.\n\n💰 Agar siz tabelda belgilangan boʻlsangiz va roʻyxatda kamida ikkita yoʻlovchi boʻlsa (Childressda — uchta), kun hisobga olinadi.",
     'help.passenger': "Siz botdan yoʻlovchi sifatida foydalanasiz.\n\n🚗 Haydovchi boʻlish — agar hamkasblarni oʻz mashinangizda olib borsangiz.\n🔍 Haydovchi topish — kerakli shahar yoki shtatdan kim borishini koʻring.\n📋 Mening maʼlumotlarim — faqat haydovchilar uchun: mashina va yoʻlovchilar roʻyxati.\n🚶 Haydovchim bilan endi bormayman — haydovchingizni koʻrsatadi va uning roʻyxatidan chiqmoqchimisiz, deb soʻraydi. Chiqqaningizdan keyin boshqa haydovchi sizni qoʻsha oladi.\n\nHaydovchi bilan borish uchun undan sizni \"👥 Yoʻlovchi qoʻshish\" tugmasi orqali qoʻshishini soʻrang.",
     'help.footer': f"Tilni oʻzgartirish uchun \"🌐 Til\" tugmasini bosing.\nNimadir ishlamasa — {_ADMIN}-ga yozing.",
     'start.greeting': "Salom! Men haydovchilar va yoʻlovchilar roʻyxatini yuritaman.\n\n{role_hint}\n\nQuyidagi tugmalardan birini tanlang. Nimadir tushunarsiz boʻlsa, \"❓ Yordam\" tugmasini bosing.",
@@ -102,7 +102,7 @@ STRINGS = {
     "stop_driver.not_a_driver": "Siz haydovchi sifatida roʻyxatdan oʻtmagansiz.",
 
     # ===== Add passengers =====
-    "passengers.enter": "Yoʻlovchilaringiz ismini bitta xabarda yuboring — har biri yangi qatorda (4 kishigacha).\n\nQanday yozish kerak:\n1. Ism va familiya — aynan tabeldagidek.\n2. Oʻzingizni yozmang — siz mashinada haydovchisiz.\n\nMisol:\nAli Valiyev\nMadina Valiyeva",
+    "passengers.enter": "Yoʻlovchilaringiz ismini bitta xabarda yuboring — har biri yangi qatorda (6 kishigacha).\n\nQanday yozish kerak:\n1. Ism va familiya — aynan tabeldagidek.\n2. Oʻzingizni yozmang — siz mashinada haydovchisiz.\n\nMisol:\nAli Valiyev\nMadina Valiyeva",
     "passengers.not_a_driver": "Avval haydovchi boʻlishingiz kerak.\n\"{button}\" tugmasini bosing va maʼlumotlarni toʻldiring.",
     "passengers.added": "👥 Qoʻshildi:\n{names}",
     "passengers.saved": "✅ Yoʻlovchilar saqlandi.",
@@ -112,7 +112,7 @@ STRINGS = {
     "passengers.shift_cleanup": "⚠️ Smena oʻzgargani uchun yoʻlovchilar olib tashlandi:\n{names}",
     "passengers.auto_unlink_notice": "ℹ️ {name} mashinangizdan ketdi — endi oʻz yoʻlovchilarini olib boradi.\n\n{remaining}\n\nYangi yoʻlovchilarni \"{button}\" orqali qoʻshishingiz mumkin.",
     "passengers.nothing_added": "ℹ️ Hech kim qoʻshilmadi.",
-    "passengers.max_reached": "• {name}: sigʻmaydi (koʻpi bilan 4 yoʻlovchi).",
+    "passengers.max_reached": "• {name}: sigʻmaydi (koʻpi bilan 6 yoʻlovchi).",
     "passengers.error": "❌ Saqlashda xatolik yuz berdi. Qayta urinib koʻring.",
 
     # Passenger-specific warnings
@@ -132,7 +132,7 @@ STRINGS = {
     "passenger_warning.unlinked": f"• {{name}}: u mashinangizdan chiqarildi, qayta faqat ruxsat bilan qoʻshish mumkin. Agar u haqiqatan siz bilan yursa — {_ADMIN}-ga yozing.",
     "passenger_warning.stale": "• {name}: {since} dan beri tabelda belgi yoʻq — u belgilanmaguncha u bilan kunlar hisoblanmaydi.",
     "passenger_warning.stale_suggest": "• {name}: {since} dan beri tabelda belgi yoʻq. Balki {suggestions} nazarda tutilgandir? Unda uni olib tashlab, kerakli kishini qoʻshing.",
-    "passenger_warning.too_many": "• Koʻpi bilan 4 yoʻlovchi — qolganlari hisobga olinmaydi.",
+    "passenger_warning.too_many": "• Koʻpi bilan 6 yoʻlovchi — qolganlari hisobga olinmaydi.",
 
     # ===== Remove passenger =====
     "remove_passenger.choose": "Olib tashlamoqchi boʻlgan yoʻlovchini tanlang (quyidagi tugmalar bilan):",

@@ -6,7 +6,7 @@
 работает, а не в SQL-клиенте.
 
 Раскладка повторяет `drivers_passengers`: Name, telegramID, Shift,
-Passenger1..4 — чтобы глаз не переучивался.
+Passenger1..6 — чтобы глаз не переучивался.
 
 Направление по-прежнему одностороннее и правило «один владелец у сущности»
 не нарушается: пишем ТОЛЬКО в свои листы с префиксом `_db_`, которых не
@@ -23,7 +23,7 @@ from typing import Callable, Optional, Sequence
 # означал бы стёртый `employees`. Проверяется до любого обращения к Google.
 SHEET_PREFIX = "_db_"
 
-MAX_PASSENGERS = 4
+MAX_PASSENGERS = 6  # = models.MAX_PASSENGERS (12/11/2026)
 
 
 class UnsafeSheetName(Exception):
@@ -57,7 +57,7 @@ def cell(value) -> str:
 
 
 def pad_passengers(passengers: Optional[Sequence[str]]) -> list[str]:
-    """Массив → ровно четыре колонки, как Passenger1..4 в листе."""
+    """Массив → ровно MAX_PASSENGERS колонок, как Passenger1..6 в листе."""
     items = list(passengers or [])[:MAX_PASSENGERS]
     return items + [""] * (MAX_PASSENGERS - len(items))
 
@@ -92,7 +92,7 @@ EXPORTS: tuple[Export, ...] = (
             " site_raw, passengers FROM carpool_snapshot"
             " ORDER BY snapshot_date DESC, driver_name",
         headers=("Date", "Name", "telegramID", "Phone Number", "Shift", "Site",
-                 "Passenger1", "Passenger2", "Passenger3", "Passenger4"),
+                 *(f"Passenger{i}" for i in range(1, MAX_PASSENGERS + 1))),
         formatter=snapshot_row,
     ),
     Export(

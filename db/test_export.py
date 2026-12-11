@@ -64,16 +64,16 @@ def test_empty_cell_is_empty_string():
 
 # ───────────────────── раскладка как в листе ─────────────────────
 
-def test_passengers_always_four_columns():
-    """Passenger1..4 — фиксированная геометрия исходного листа."""
-    assert pad_passengers(["A", "B"]) == ["A", "B", "", ""]
-    assert pad_passengers([]) == ["", "", "", ""]
-    assert pad_passengers(None) == ["", "", "", ""]
+def test_passengers_always_six_columns():
+    """Passenger1..6 — фиксированная геометрия выгрузки (с 12/11 — шесть мест)."""
+    assert pad_passengers(["A", "B"]) == ["A", "B", "", "", "", ""]
+    assert pad_passengers([]) == [""] * 6
+    assert pad_passengers(None) == [""] * 6
 
 
 def test_extra_passengers_are_cut_not_shifted():
-    """Пятый не должен сдвинуть колонки и разъехать таблицу."""
-    assert pad_passengers(["A", "B", "C", "D", "E"]) == ["A", "B", "C", "D"]
+    """Седьмой не должен сдвинуть колонки и разъехать таблицу."""
+    assert pad_passengers(list("ABCDEFG")) == list("ABCDEF")
 
 
 def test_snapshot_row_matches_drivers_passengers_layout():
@@ -81,7 +81,7 @@ def test_snapshot_row_matches_drivers_passengers_layout():
            "Day", "AMAZON", ["Petr Petrov", "Semen Semenov"])
     assert snapshot_row(row) == [
         "2026-10-05", "Ivan Ivanov", "8077848816", "+1 408 555 0101",
-        "Day", "AMAZON", "Petr Petrov", "Semen Semenov", "", "",
+        "Day", "AMAZON", "Petr Petrov", "Semen Semenov", "", "", "", "",
     ]
 
 

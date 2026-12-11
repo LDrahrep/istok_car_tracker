@@ -168,6 +168,22 @@ def test_stale_passenger_is_added_with_a_note_not_a_refusal(state):
     assert not any(title == "Passengers refused" for title, _ in admin)
 
 
+def test_card_holds_six_and_reports_the_seventh(state):
+    """12/11: в Suburban пятеро и больше. Шесть мест, седьмой — «не помещается»."""
+    path, _ = state
+    writes = []
+    sheets = _saving_sheets(writes)
+    sheets.get_driver_passengers = lambda tg: DriverPassengers(
+        "Aldar Rakshaev", DRIVER_ID, ["P1", "P2", "P3", "P4", "P5"])
+    sheets.validate_passengers = lambda tg, names: (
+        [Employee(name="P6", shift="Day"), Employee(name="P7", shift="Day")], [], [])
+    h, replies, _ = _bot(path, sheets)
+
+    asyncio.run(h.add_passengers_input(_update("P6\nP7"), _ctx()))
+
+    assert writes == [["P1", "P2", "P3", "P4", "P5", "P6"]]
+    assert t("passengers.max_reached", tg_id=DRIVER_ID, name="P7") in replies[-1][0]
+
 def test_removing_a_passenger_answers_the_weekly_check(state):
     path, mgr = state
     mgr.add_pending(DRIVER_ID, "day")

@@ -131,3 +131,13 @@ def test_real_week2_duplication_shape():
     deduped = dedupe_last_wins(rows)
     assert len(deduped) == 122
     assert all(r.passengers[1] == "Q1" for r in deduped), "выигрывает второй прогон"
+
+
+def test_six_passengers_parsed_from_columns_after_site():
+    """С 12/11 Passenger5 и Passenger6 стоят после site (J:K)."""
+    header = LIVE_HEADER + ["Passenger5", "Passenger6"]
+    values = [header, ["Farogat Mamadsaidov", "6284828554", "", "Day",
+                       "A", "B", "C", "D", "tn", "E", "F"]]
+    res = parse_sheet(values, fixed_date=date(2026, 12, 11))
+    assert res.rows[0].passengers == ["A", "B", "C", "D", "E", "F"]
+    assert res.rows[0].site_raw == "tn"

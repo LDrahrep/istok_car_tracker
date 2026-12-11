@@ -18,6 +18,7 @@ import telegram
 
 from config import Config
 from sheets import SheetManager
+from models import PASSENGER_KEYS
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -33,7 +34,7 @@ async def daily_summary(bot, sheets, config):
     else:
         headers = values[0]
         col = sheets._col_map(headers)
-        p_cols = [col.get(f"Passenger{i}") for i in range(1, 5)]
+        p_cols = [col.get(k) for k in PASSENGER_KEYS]
         p_cols = [c for c in p_cols if c is not None]
         name_col = col.get("Name")
 

@@ -31,7 +31,7 @@ STRINGS = {
     'unlink.nobody_left': 'You have no passengers right now.',
     'validate.taken_hint': "To move them to your car: 1) they tap \"{button}\" in the bot, 2) you add them again.",
     'help.header': '❓ How to use this bot',
-    'help.driver': "You're on the driver list.\n\n👥 Add passengers — list the people you drive. Up to 4, one per line.\n🧑\u200d🤝\u200d🧑 Remove passenger — take one off the list.\n📋 My record — your details and current list.\n🔍 Find a driver — fellow drivers by city or state.\n🛑 Stop being a driver — if you no longer drive.\n\n⏰ Once a week I'll ask whether your list is still correct:\n1. All correct — answer \"✅ Yes\".\n2. Something changed — tap \"❌ No\", then fix the list with \"🧑\u200d🤝\u200d🧑 Remove passenger\" and \"👥 Add passengers\".\nIf you don't answer within 2 hours, I'll remind you. The list stays as it is until you answer.\n\n💰 A day counts if you're marked present on the timesheet and have at least two passengers listed (three at Childress).",
+    'help.driver': "You're on the driver list.\n\n👥 Add passengers — list the people you drive. Up to 6, one per line.\n🧑\u200d🤝\u200d🧑 Remove passenger — take one off the list.\n📋 My record — your details and current list.\n🔍 Find a driver — fellow drivers by city or state.\n🛑 Stop being a driver — if you no longer drive.\n\n⏰ Once a week I'll ask whether your list is still correct:\n1. All correct — answer \"✅ Yes\".\n2. Something changed — tap \"❌ No\", then fix the list with \"🧑\u200d🤝\u200d🧑 Remove passenger\" and \"👥 Add passengers\".\nIf you don't answer within 2 hours, I'll remind you. The list stays as it is until you answer.\n\n💰 A day counts if you're marked present on the timesheet and have at least two passengers listed (three at Childress).",
     'help.passenger': "You're using the bot as a passenger.\n\n🚗 Become a driver — if you drive colleagues in your own car.\n🔍 Find a driver — see who drives from the city or state you need.\n📋 My record — for drivers only: car and passenger list.\n🚶 I no longer ride with my driver — shows your driver and asks if you want to leave the carpool. After that, another driver can add you.\n\nTo get a ride, ask a driver to add you — they do it with the \"👥 Add passengers\" button.",
     'help.footer': f"To change the language, tap \"🌐 Language\".\nSomething not working? Message {_ADMIN}.",    'start.greeting': 'Hi! I keep track of drivers and passengers.\n\n{role_hint}\n\nPick an action with the buttons below, and tap "❓ Help" if anything is unclear.',
     'start.role_driver': "You're on the driver list.",
@@ -95,7 +95,7 @@ STRINGS = {
     "stop_driver.not_a_driver": "You are not registered as a driver.",
 
     # ===== Add passengers =====
-    "passengers.enter": "Send your passengers' names in one message — each on a new line (up to 4 people).\n\nHow to enter them:\n1. First and last name — exactly as on the timesheet.\n2. Don't list yourself — you're in the car as the driver.\n\nExample:\nIvan Ivanov\nMaria Ivanova",
+    "passengers.enter": "Send your passengers' names in one message — each on a new line (up to 6 people).\n\nHow to enter them:\n1. First and last name — exactly as on the timesheet.\n2. Don't list yourself — you're in the car as the driver.\n\nExample:\nIvan Ivanov\nMaria Ivanova",
     "passengers.not_a_driver": "You need to become a driver first.\nTap \"{button}\" and fill in your details.",
     "passengers.added": "👥 Added:\n{names}",
     "passengers.saved": "✅ Passengers saved.",
@@ -105,7 +105,7 @@ STRINGS = {
     "passengers.shift_cleanup": "⚠️ Passengers removed because of a shift change:\n{names}",
     "passengers.auto_unlink_notice": "ℹ️ {name} left your carpool — they drive their own passengers now.\n\n{remaining}\n\nYou can add new passengers via \"{button}\".",
     "passengers.nothing_added": "ℹ️ Couldn't add anyone.",
-    "passengers.max_reached": "• {name}: no room left (4 passengers max).",
+    "passengers.max_reached": "• {name}: no room left (6 passengers max).",
     "passengers.error": "❌ Something went wrong while saving. Try again.",
 
     # Passenger-specific warnings
@@ -125,7 +125,7 @@ STRINGS = {
     "passenger_warning.unlinked": f"• {{name}}: this person was removed from your car, so you can only add them back with approval. If they really ride with you, message {_ADMIN}.",
     "passenger_warning.stale": "• {name}: no timesheet marks since {since} — days with this person won't count until they clock in.",
     "passenger_warning.stale_suggest": "• {name}: no timesheet marks since {since}. Did you mean: {suggestions}? If so, remove this person and add the right one.",
-    "passenger_warning.too_many": "• Maximum 4 passengers — the rest are ignored.",
+    "passenger_warning.too_many": "• Maximum 6 passengers — the rest are ignored.",
 
     # ===== Remove passenger =====
     "remove_passenger.choose": "Pick the passenger to remove (use the buttons below):",
