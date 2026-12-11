@@ -7,7 +7,9 @@
 
 Правило то же, что было: день засчитывается, если водитель **отмечен
 в табеле** и у него **не меньше двух пассажиров**. Присутствие пассажиров
-не учитывается — решение пользователя от 06.10. Порог зависит от объекта
+не учитывается — решение пользователя от 06.10, — кроме отметки в другом
+городе: такой пассажир ехать с водителем не мог (решение 12/09, см.
+FAIR_CTE). Порог зависит от объекта
 дня: Childress с 19.10.2026 требует троих (таблица payout_rule, функция
 min_passengers в схеме).
 
@@ -62,16 +64,47 @@ rides AS (
 #     (двое, в Childress с 19.10 — трое) — иначе везти некого.
 #
 # На периоде 28.09–04.10 это разделило 351 спорный день как 180 к 171.
-FAIR_SQL = f"""
-WITH {DAY_SITE_CTE}, {RIDES_CTE}, pool AS (
-    SELECT DISTINCT driver_id, passenger_id FROM carpool
+#
+# Одна поездка — один водитель, тот же город (решения 12/07 и 12/09). Сводка
+# 11/23–12/06 снимала руками дни, где пассажир:
+#   • away  — отмечен в этот день только в другом городе, чем объект дня
+#             водителя (Anbar Ghazalov: пассажиры в Buffalo). Касается и
+#             записанных пассажиров, и пула; дни переезда не исключение.
+#             Без отметки записанный пассажир по-прежнему засчитывается
+#             (решение 06.10);
+#   • drove — из пула, но в этот день сам вёз свою машину (Alier Shabolov ←
+#             Vadim Nasilobekov). Его водительские дни остаются при нём;
+#   • taken — из пула сразу двух водителей со спорным днём (Sarvinoz у Ruslan
+#             Uzhakhov и Firdavs Ramonbekov). Достаётся тому, у кого записан
+#             позже, — то же правило, что у конфликтов карточек.
+FAIR_CTE = f"""
+{DAY_SITE_CTE}, {RIDES_CTE},
+seen AS (
+    SELECT DISTINCT pr.person_id, pr.work_date, site_city(pr.site_id) AS city
+    FROM presence pr WHERE pr.work_date BETWEEN %(a)s AND %(b)s
+), pool AS (
+    SELECT driver_id, passenger_id, max(ride_date) AS last_ride FROM carpool
     WHERE ride_date BETWEEN %(a)s AND %(b)s
-), credited AS (
-    SELECT r.ride_date, r.driver_id, ds.site_id FROM rides r
-    JOIN day_site ds ON ds.person_id = r.driver_id AND ds.work_date = r.ride_date
-    WHERE r.pax >= min_passengers(ds.site_id, r.ride_date)
-    UNION
-    SELECT ds.work_date, ds.person_id, ds.site_id FROM day_site ds
+    GROUP BY 1, 2
+), rec AS (
+    SELECT c.ride_date, c.driver_id, c.passenger_id, ds.site_id,
+           CASE WHEN EXISTS (SELECT 1 FROM seen s WHERE s.person_id = c.passenger_id
+                                                    AND s.work_date = c.ride_date)
+                 AND NOT EXISTS (SELECT 1 FROM seen s
+                                 WHERE s.person_id = c.passenger_id
+                                   AND s.work_date = c.ride_date
+                                   AND s.city = site_city(ds.site_id))
+                THEN 'away' ELSE 'ok' END AS status
+    FROM carpool c
+    JOIN day_site ds ON ds.person_id = c.driver_id AND ds.work_date = c.ride_date
+    WHERE c.ride_date BETWEEN %(a)s AND %(b)s
+), strict AS (
+    SELECT ride_date, driver_id, site_id, count(*) AS pax,
+           count(*) FILTER (WHERE status = 'ok') AS ok,
+           GREATEST(2, min_passengers(site_id, ride_date)) AS need
+    FROM rec GROUP BY 1, 2, 3
+), cand AS (
+    SELECT ds.work_date, ds.person_id AS driver_id, ds.site_id FROM day_site ds
     WHERE ds.person_id IN (SELECT driver_id FROM rides)
       AND NOT EXISTS (SELECT 1 FROM rides r
                       WHERE r.driver_id = ds.person_id AND r.ride_date = ds.work_date)
@@ -79,17 +112,83 @@ WITH {DAY_SITE_CTE}, {RIDES_CTE}, pool AS (
           SELECT 1 FROM pool p JOIN carpool c2 ON c2.passenger_id = p.passenger_id
           WHERE p.driver_id = ds.person_id AND c2.ride_date = ds.work_date
             AND c2.driver_id <> ds.person_id)
-      AND (SELECT count(*) FROM pool p
-           WHERE p.driver_id = ds.person_id
-             AND EXISTS (SELECT 1 FROM presence pr2
-                         WHERE pr2.person_id = p.passenger_id
-                           AND pr2.work_date = ds.work_date))
-          >= min_passengers(ds.site_id, ds.work_date)
+), claim AS (
+    SELECT DISTINCT ON (k.work_date, p.passenger_id)
+           k.work_date, p.passenger_id, k.driver_id AS owner_id
+    FROM cand k JOIN pool p ON p.driver_id = k.driver_id
+    ORDER BY k.work_date, p.passenger_id, p.last_ride DESC, k.driver_id DESC
+), cand_pax AS (
+    SELECT k.work_date, k.driver_id, k.site_id, p.passenger_id, cl.owner_id,
+           CASE
+             WHEN NOT EXISTS (SELECT 1 FROM seen s WHERE s.person_id = p.passenger_id
+                                                     AND s.work_date = k.work_date)
+                  THEN 'absent'
+             WHEN NOT EXISTS (SELECT 1 FROM seen s
+                              WHERE s.person_id = p.passenger_id
+                                AND s.work_date = k.work_date
+                                AND s.city = site_city(k.site_id))
+                  THEN 'away'
+             WHEN EXISTS (SELECT 1 FROM carpool c
+                          WHERE c.driver_id = p.passenger_id AND c.ride_date = k.work_date)
+                  THEN 'drove'
+             WHEN cl.owner_id <> k.driver_id THEN 'taken'
+             ELSE 'ok' END AS status
+    FROM cand k
+    JOIN pool p ON p.driver_id = k.driver_id
+    JOIN claim cl ON cl.work_date = k.work_date AND cl.passenger_id = p.passenger_id
+), disputed AS (
+    SELECT work_date, driver_id, site_id,
+           count(*) FILTER (WHERE status <> 'absent') AS at_work,
+           count(*) FILTER (WHERE status = 'ok') AS ok,
+           min_passengers(site_id, work_date) AS need
+    FROM cand_pax GROUP BY 1, 2, 3
+)"""
+
+FAIR_SQL = f"""
+WITH {FAIR_CTE}, credited AS (
+    SELECT ride_date, driver_id, site_id FROM strict WHERE ok >= need
+    UNION
+    SELECT work_date, driver_id, site_id FROM disputed WHERE ok >= need
 )
 SELECT c.site_id, p.full_name, date_trunc('week', c.ride_date)::date AS week_start,
        count(*) AS days
 FROM credited c JOIN person p ON p.id = c.driver_id
 GROUP BY 1, 2, 3 ORDER BY 1, 2, 3
+"""
+
+# Дни, которые прошли бы по-старому и сняты только правилами выше, — с
+# пассажиром и причиной. Молча снимать нельзя: водитель теряет деньги, и
+# если снят весь период, его вовсе нет в листе сводки.
+DROPPED_SQL = f"""
+WITH {FAIR_CTE}, lost AS (
+    SELECT 'strict' AS kind, ride_date AS day, driver_id FROM strict
+    WHERE pax >= need AND ok < need
+    UNION ALL
+    SELECT 'disputed', work_date, driver_id FROM disputed
+    WHERE at_work >= need AND ok < need
+), why AS (
+    SELECT 'strict' AS kind, ride_date AS day, driver_id, passenger_id, status,
+           NULL::bigint AS owner_id
+    FROM rec WHERE status <> 'ok'
+    UNION ALL
+    SELECT 'disputed', work_date, driver_id, passenger_id, status, owner_id
+    FROM cand_pax WHERE status IN ('away', 'drove', 'taken')
+)
+SELECT d.full_name, w.day, p.full_name,
+       CASE w.status
+         WHEN 'away' THEN 'работал в ' || (
+             SELECT string_agg(DISTINCT s.name, ', ') FROM presence pr
+             JOIN site s ON s.id = pr.site_id
+             WHERE pr.person_id = w.passenger_id AND pr.work_date = w.day)
+         WHEN 'drove' THEN 'сам вёз свою машину'
+         ELSE 'ехал у ' || o.full_name
+       END AS reason
+FROM lost l
+JOIN why w ON w.kind = l.kind AND w.day = l.day AND w.driver_id = l.driver_id
+JOIN person d ON d.id = l.driver_id
+JOIN person p ON p.id = w.passenger_id
+LEFT JOIN person o ON o.id = w.owner_id
+ORDER BY 1, 2, 3
 """
 
 # Составляющие зачёта по отдельности. Показывать их обязательно: число
@@ -185,7 +284,7 @@ def _hours(value) -> str:
     return str(int(number)) if number == int(number) else f"{number:.1f}"
 
 
-def _span(days: Iterable[date]) -> str:
+def _span(days: Iterable[date], fmt: str = "%d.%m") -> str:
     """«28.09–30.09», а с пропуском — «28.09, 30.09»."""
     days = sorted(set(days))
     parts, start, prev = [], days[0], days[0]
@@ -196,7 +295,7 @@ def _span(days: Iterable[date]) -> str:
         parts.append((start, prev))
         start = prev = d
     parts.append((start, prev))
-    return ", ".join(f"{a:%d.%m}" if a == b else f"{a:%d.%m}–{b:%d.%m}" for a, b in parts)
+    return ", ".join(format(a, fmt) if a == b else f"{a:{fmt}}–{b:{fmt}}" for a, b in parts)
 
 
 def conflict_comments(taken: Iterable[tuple], names: dict[int, str]) -> dict[str, str]:
@@ -221,6 +320,30 @@ def conflict_comments(taken: Iterable[tuple], names: dict[int, str]) -> dict[str
         notes.setdefault(l, []).append(f"{raw} {span} также в карточке {w}, засчитан там")
         notes.setdefault(w, []).append(f"{raw} {span} также в карточке {l}, засчитан здесь")
     return {name: "; ".join(v) for name, v in notes.items()}
+
+
+def dropped_comments(dropped: Iterable[tuple]) -> dict[str, str]:
+    """Снятые дни → пометка у водителя: «снято 11/30–12/01: X работал в Brownsville».
+
+    `dropped` — строки DROPPED_SQL: (водитель, день, пассажир, причина).
+    Даты в американском виде: пометку читают рядом с колонками недель.
+    """
+    groups: dict[tuple[str, str, str], list[date]] = {}
+    for driver, day, passenger, reason in dropped:
+        groups.setdefault((driver, passenger, reason), []).append(day)
+    notes: dict[str, list[str]] = {}
+    for (driver, passenger, reason), days in sorted(groups.items(), key=lambda kv: min(kv[1])):
+        notes.setdefault(driver, []).append(
+            f"снято {_span(days, '%m/%d')}: {passenger} {reason}")
+    return {name: "; ".join(v) for name, v in notes.items()}
+
+
+def _merge(*parts: dict[str, str]) -> dict[str, str]:
+    out: dict[str, list[str]] = {}
+    for part in parts:
+        for name, text in part.items():
+            out.setdefault(name, []).append(text)
+    return {name: "; ".join(v) for name, v in out.items()}
 
 
 def pivot(rows: Iterable[tuple], weeks: list[date],
@@ -287,11 +410,16 @@ def build(start: date, end: date, *, mode: str = "fair") -> dict:
         cur.execute(UNMARKED_SQL, params)
         unmarked = cur.fetchall()
         conflicts = _conflicts(cur, start, end)
+        dropped = []
+        if mode == "fair":
+            cur.execute(DROPPED_SQL, params)
+            dropped = cur.fetchall()
 
+    comments = _merge(conflicts, dropped_comments(dropped))
     return {"enabled": True, "start": start, "end": end, "mode": mode,
             "weeks": [week_label(w) for w in weeks],
-            "tables": pivot(credited, weeks, totals, conflicts),
-            "unmarked": unmarked, "conflicts": conflicts}
+            "tables": pivot(credited, weeks, totals, comments),
+            "unmarked": unmarked, "conflicts": conflicts, "dropped": dropped}
 
 
 def _conflicts(cur, start: date, end: date) -> dict[str, str]:

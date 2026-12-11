@@ -34,7 +34,7 @@ STRINGS = {
     'unlink.nobody_left': 'Ahora no tienes pasajeros.',
     'validate.taken_hint': 'Para pasar a tu auto: 1) esa persona toca "{button}" en el bot, 2) tú la agregas de nuevo.',
     'help.header': '❓ Cómo usar este bot',
-    'help.driver': "Estás en la lista de conductores.\n\n👥 Agregar pasajeros: indica a quién llevas. Hasta 4, uno por línea.\n🧑\u200d🤝\u200d🧑 Quitar pasajero: saca a alguien de la lista.\n📋 Mis datos: tus datos y la lista actual.\n🔍 Buscar conductor: otros conductores por ciudad o estado.\n🛑 Dejar de ser conductor: si ya no llevas a nadie.\n\n⏰ Una vez por semana te preguntaré si tu lista sigue correcta:\n1. Todo correcto: responde \"✅ Sí\".\n2. Algo cambió: toca \"❌ No\" y luego corrige la lista con \"🧑\u200d🤝\u200d🧑 Quitar pasajero\" y \"👥 Agregar pasajeros\".\nSi no respondes en 2 horas, te lo recordaré. Si no respondes en 24 horas, la lista se borrará.\n\n💰 El día cuenta si apareces en la hoja de asistencia y tienes al menos dos pasajeros en la lista (tres en Childress).",
+    'help.driver': "Estás en la lista de conductores.\n\n👥 Agregar pasajeros: indica a quién llevas. Hasta 4, uno por línea.\n🧑\u200d🤝\u200d🧑 Quitar pasajero: saca a alguien de la lista.\n📋 Mis datos: tus datos y la lista actual.\n🔍 Buscar conductor: otros conductores por ciudad o estado.\n🛑 Dejar de ser conductor: si ya no llevas a nadie.\n\n⏰ Una vez por semana te preguntaré si tu lista sigue correcta:\n1. Todo correcto: responde \"✅ Sí\".\n2. Algo cambió: toca \"❌ No\" y luego corrige la lista con \"🧑\u200d🤝\u200d🧑 Quitar pasajero\" y \"👥 Agregar pasajeros\".\nSi no respondes en 2 horas, te lo recordaré. La lista no se borra mientras no respondas.\n\n💰 El día cuenta si apareces en la hoja de asistencia y tienes al menos dos pasajeros en la lista (tres en Childress).",
     'help.passenger': "Usas el bot como pasajero.\n\n🚗 Ser conductor: si llevas a compañeros en tu auto.\n🔍 Buscar conductor: mira quién sale de la ciudad o del estado que buscas.\n📋 Mis datos: solo para conductores (auto y lista de pasajeros).\n🚶 Ya no voy con mi conductor: te muestra a tu conductor y te pregunta si quieres desvincularte. Después, otro conductor podrá agregarte.\n\nPara que te lleven, pide a un conductor que te agregue con el botón \"👥 Agregar pasajeros\".",
     'help.footer': f"Para cambiar el idioma, toca \"🌐 Idioma\".\n¿Algo no funciona? Escribe a {_ADMIN}.",
     'start.greeting': '¡Hola! Llevo las listas de conductores y pasajeros.\n\n{role_hint}\n\nElige una acción con los botones de abajo y toca "❓ Ayuda" si tienes dudas.',
@@ -108,6 +108,7 @@ STRINGS = {
     "passengers.saved": "✅ Pasajeros guardados.",
     "passengers.threshold_reached": f"🚗 Ya tienes {{count}} pasajeros en tu auto: tus días de conductor cuentan desde el {{date}}.\nSi ya llevabas a estas personas antes y las agregaste recién ahora, escribe a {_ADMIN}.",
     "passengers.skipped": "⛔ No se agregó a:\n{names}",
+    "passengers.notes": "⚠️ Revisa:\n{names}",
     "passengers.shift_cleanup": "⚠️ Se quitaron estos pasajeros por cambio de turno:\n{names}",
     "passengers.auto_unlink_notice": "ℹ️ {name} ya no va contigo: ahora lleva a sus propios pasajeros.\n\n{remaining}\n\nPuedes agregar pasajeros nuevos con \"{button}\".",
     "passengers.nothing_added": "ℹ️ No se pudo agregar a nadie.",
@@ -128,6 +129,9 @@ STRINGS = {
     "passenger_warning.already_yours": "• {name}: ya está en tu lista.",
     "passenger_warning.is_active_driver": "• {name}: ya lleva a sus propios pasajeros, así que no puedes agregar a esta persona.",
     "passenger_warning.blocked": f"• {{name}}: no se puede agregar sin aprobación. Si esta persona de verdad viaja contigo, escribe a {_ADMIN}.",
+    "passenger_warning.unlinked": f"• {{name}}: esta persona fue quitada de tu auto; solo puedes volver a agregarla con aprobación. Si de verdad viaja contigo, escribe a {_ADMIN}.",
+    "passenger_warning.stale": "• {name}: sin marcas en el registro desde el {since}; los días con esta persona no contarán hasta que marque.",
+    "passenger_warning.stale_suggest": "• {name}: sin marcas en el registro desde el {since}. ¿Quisiste decir: {suggestions}? Si es así, quítala y agrega a la persona correcta.",
     "passenger_warning.too_many": "• Máximo 4 pasajeros: el resto se ignora.",
 
     # ===== Remove passenger =====

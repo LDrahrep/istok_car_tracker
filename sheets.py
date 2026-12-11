@@ -493,6 +493,30 @@ class SheetManager:
         except Exception as exc:  # noqa: BLE001 — зеркало не трогает основной путь
             logger.error("mirror: %s", exc)
 
+    # Кто пишет карточки. Бот — «bot»; скрипт админа подписывается сам:
+    # sm.actor = "admin:claude". Попадает в след каждой записи (card_write).
+    actor = "bot"
+
+    def _card_passengers(self, headers, row) -> list[str]:
+        d = self._row_dict(headers, row)
+        return [str(d.get(k) or "").strip()
+                for k in ("Passenger1", "Passenger2", "Passenger3", "Passenger4")
+                if str(d.get(k) or "").strip()]
+
+    def _trace_card(self, tg_id: int, driver_name: str, before, after):
+        """След записи карточки: время, кто, состав до и после.
+
+        Часовой журнал видит карточку раз в час, а вписать и убрать пассажира
+        успевают между чтениями (12/01/2026: открепление в 16:37:59, повторное
+        вписывание в 17:08). Как и зеркало, след не трогает основной путь.
+        """
+        try:
+            from db import mirror
+
+            mirror.log_card_write(tg_id, driver_name, before, after, actor=self.actor)
+        except Exception as exc:  # noqa: BLE001
+            logger.error("card trace: %s", exc)
+
     def upsert_driver_passengers(self, dp: DriverPassengers):
         values = self._values(self.config.DRIVERS_PASSENGERS_SHEET)
         headers = values[0]
@@ -526,9 +550,11 @@ class SheetManager:
             for i, key in enumerate(("Passenger1", "Passenger2", "Passenger3", "Passenger4")):
                 put(key, dp.passengers[i] if i < len(dp.passengers) else "")
 
+            before = self._card_passengers(headers, values[existing - 1])
             ws.batch_update(updates)
             self._invalidate(self.config.DRIVERS_PASSENGERS_SHEET)
             self._mirror_carpool(dp.driver_tgid, dp.driver_name, dp.passengers)
+            self._trace_card(dp.driver_tgid, dp.driver_name, before, dp.passengers)
         else:
             row_out = [""] * len(headers)
 
@@ -543,6 +569,7 @@ class SheetManager:
             ws.append_row(row_out, value_input_option="USER_ENTERED")
             self._invalidate(self.config.DRIVERS_PASSENGERS_SHEET)
             self._mirror_carpool(dp.driver_tgid, dp.driver_name, dp.passengers)
+            self._trace_card(dp.driver_tgid, dp.driver_name, [], dp.passengers)
 
     def delete_driver_passengers(self, tg_id: int) -> bool:
         """Удалить строку водителя из drivers_passengers по TGID."""
@@ -563,6 +590,8 @@ class SheetManager:
                 self._invalidate(self.config.DRIVERS_PASSENGERS_SHEET)
                 # Удаление строки — это тоже состояние: пассажиров больше нет.
                 self._mirror_carpool(tg_id, "", [])
+                name = str(self._row_dict(headers, row).get("Name") or "").strip()
+                self._trace_card(tg_id, name, self._card_passengers(headers, row), [])
                 return True
 
         return False
@@ -746,6 +775,61 @@ class SheetManager:
 
         return blocks.keys()
 
+    def held_passenger_keys(self, driver_tgid: int) -> set[str]:
+        """Кого админ открепил от этого водителя (name_key). Без базы — никого."""
+        from db import holds
+
+        return holds.keys_for(driver_tgid)
+
+    def passenger_last_marks(self, keys: list[str]):
+        """Отметки табеля для предупреждения «давно без отметок». Сбой — None."""
+        from db import read
+
+        try:
+            return read.last_marks(keys)
+        except Exception:
+            logger.exception("passenger_last_marks: база недоступна, проверка пропущена")
+            return None
+
+    # Сколько дней без отметок (от последнего дня табеля в базе) — «давно».
+    STALE_DAYS = 14
+
+    def stale_warnings(self, valid: list, all_employees: list, driver_shift) -> list[Reason]:
+        """П.8: пассажир раньше отмечался, а последние две недели — нет.
+
+        Чаще всего водитель выбрал не того человека с похожим именем
+        (Akhmadzhon вместо Akmaldzhon, 11/23). Предлагаем похожих из своей смены,
+        у кого отметки свежие. Не отказ — водитель мог и правда взять человека.
+        """
+        from db.importer import name_key
+
+        if not valid:
+            return []
+        options = {}
+        for emp in valid:
+            others = [e for e in all_employees if name_key(e.name) != name_key(emp.name)]
+            options[emp.name] = suggest_names(emp.name, others, driver_shift)[0]
+        keys = {name_key(e.name) for e in valid} | {
+            name_key(n) for opts in options.values() for n in opts}
+        res = self.passenger_last_marks(sorted(keys))
+        if not res:
+            return []
+        ref, last = res
+        fresh = lambda d: d is not None and (ref - d).days <= self.STALE_DAYS
+        out = []
+        for emp in valid:
+            d = last.get(name_key(emp.name))
+            if d is None or fresh(d):
+                continue
+            similar = [n for n in options[emp.name] if fresh(last.get(name_key(n)))][:3]
+            params = {"name": emp.name, "since": d.strftime("%m/%d")}
+            if similar:
+                out.append(Reason("passenger_warning.stale_suggest",
+                                  {**params, "suggestions": ", ".join(similar)}))
+            else:
+                out.append(Reason("passenger_warning.stale", params))
+        return out
+
     def validate_passengers(
         self, driver_tgid: int, names: list[str]
     ) -> tuple[list[Employee], list[Reason], list[Reason]]:
@@ -846,6 +930,7 @@ class SheetManager:
         seen = set()
         # Запреты читаются лениво: сообщение из одних опечаток базу не трогает.
         blocked: Optional[set[str]] = None
+        held: Optional[set[str]] = None
         from db.importer import name_key
 
         for raw in names:
@@ -909,6 +994,13 @@ class SheetManager:
                 blocked = self.blocked_passenger_keys()
             if blocked and name_key(emp.name) in blocked:
                 warnings.append(Reason("passenger_warning.blocked", {"name": emp.name}))
+                continue
+
+            # Открепил админ от этого водителя — обратно только после /allow.
+            if held is None:
+                held = self.held_passenger_keys(driver_tgid)
+            if held and name_key(emp.name) in held:
+                warnings.append(Reason("passenger_warning.unlinked", {"name": emp.name}))
                 continue
 
             # Проверка смены
@@ -1005,6 +1097,7 @@ class SheetManager:
             errors.append(Reason("validate.nobody_added"))
 
 
+        warnings.extend(self.stale_warnings(valid, all_employees, driver_shift))
         return valid, errors, warnings
 
     # =========================

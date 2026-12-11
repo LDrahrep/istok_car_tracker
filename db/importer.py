@@ -229,6 +229,22 @@ def parse_hours(cell: object) -> Optional[float]:
     return value if 0 < value <= 24 else None
 
 
+def is_no_mark(cell: object) -> bool:
+    """Пустая ячейка или ноль — человек в этот день не работал.
+
+    Ноль — выходной, а не «был, часы неизвестны»: так в табеле отмечают
+    дни, когда смены нет (Childress 12/04–12/06/2026 — 0 у всех, решение
+    пользователя 12/07). Сравнивается число, а не текст: «0», «0.0», «0,0».
+    """
+    raw = str(cell if cell is not None else "").strip().replace(",", ".")
+    if not raw:
+        return True
+    try:
+        return float(raw) == 0
+    except ValueError:
+        return False
+
+
 def header_geometry(header: Sequence[object]) -> tuple[Optional[int], list[date]]:
     """С какой колонки идут даты и сколько их.
 
@@ -265,8 +281,8 @@ def parse_timesheet(values: Sequence[Sequence[object]], sheet_name: str,
     и тогда они врут. Из шапки берётся только количество дней — лист может
     быть и шестидневным.
 
-    Присутствием считается любая непустая ячейка: часы, крестик, инициалы —
-    значение не разбирается.
+    Присутствием считается любая непустая ячейка, кроме нуля: часы, крестик,
+    инициалы — значение не разбирается. Ноль — выходной (см. is_no_mark).
     """
     site = site_from_sheet_name(sheet_name, aliases)
     if not site or len(values) < 3:
@@ -294,25 +310,104 @@ def parse_timesheet(values: Sequence[Sequence[object]], sheet_name: str,
         for i in range(span):
             day = dates[i] if i < len(dates) else None
             cell = row[first_col + i] if first_col + i < len(row) else None
-            if day and cell not in ("", None):
+            if day and not is_no_mark(cell):
                 out.append(PresenceRow(name=name, work_date=day, site_id=site,
                                        hours=parse_hours(cell)))
     return out
 
 
-def latest_site_by_person(rows: Iterable[PresenceRow]) -> dict[str, str]:
-    """Текущий объект = объект самой свежей отметки.
-
-    Отсюда и берётся current_site_id: вести его руками не нужно, переезд
-    человека виден из табеля на следующий же день.
-    """
+def latest_mark_by_person(rows: Iterable[PresenceRow]) -> dict[str, tuple[date, str]]:
+    """name_key -> (дата, объект) самой свежей отметки."""
     best: dict[str, tuple[date, str]] = {}
     for r in rows:
         key = name_key(r.name)
         prev = best.get(key)
         if prev is None or r.work_date > prev[0]:
             best[key] = (r.work_date, r.site_id)
-    return {k: v[1] for k, v in best.items()}
+    return best
+
+
+def latest_site_by_person(rows: Iterable[PresenceRow]) -> dict[str, str]:
+    """Текущий объект = объект самой свежей отметки.
+
+    Отсюда и берётся current_site_id: вести его руками не нужно, переезд
+    человека виден из табеля на следующий же день. Но только если отметка
+    свежее даты, с которой объект известен (person.site_since, п.2).
+    """
+    return {k: v[1] for k, v in latest_mark_by_person(rows).items()}
+
+
+# ─────────────────── имена из табеля, которых нет в employees ───────────────────
+
+# Порог подобран на живых данных 12/07/2026: восемь опечаток, которые правились
+# в копиях табелей руками, дают 0.75 и выше против всего Car Bot (1902 имени),
+# а самые похожие РАЗНЫЕ люди — не выше 0.67. Запас в обе стороны.
+SUGGEST_CUTOFF = 0.72
+
+
+def _name_tokens(name: str) -> list[str]:
+    # Дефис — тот же разделитель: «Tumen Bair» и «Tumen-Bair» один человек.
+    # Однобуквенные инициалы («Omar A Farfan») не сравниваются.
+    return [t for t in re.split(r"[\s\-]+", name_key(name)) if len(t) > 1]
+
+
+def name_similarity(a: str, b: str) -> float:
+    """Насколько похожи два имени: по худшему из сопоставленных слов.
+
+    Средняя похожесть целой строки не годится: у разных людей с одинаковым
+    именем («Davit Vardanyan» и «Davit Sahakyan») она высокая. Похоже
+    должно быть КАЖДОЕ слово, порядок слов не важен.
+    """
+    from difflib import SequenceMatcher
+
+    ta, tb = _name_tokens(a), _name_tokens(b)
+    if not ta or not tb:
+        return 0.0
+    short, free = (ta, list(tb)) if len(ta) <= len(tb) else (tb, list(ta))
+    worst = 1.0
+    for tok in short:
+        ratio, j = max((SequenceMatcher(None, tok, other).ratio(), j)
+                       for j, other in enumerate(free))
+        free.pop(j)
+        worst = min(worst, ratio)
+    return worst
+
+
+def suggest_known_name(name: str, known: Iterable[str],
+                       cutoff: float = SUGGEST_CUTOFF) -> Optional[str]:
+    """Самое похожее имя из справочника или None, если похожего нет."""
+    best, best_score = None, cutoff
+    key = name_key(name)
+    for candidate in known:
+        if not candidate or name_key(candidate) == key:
+            continue
+        score = name_similarity(name, candidate)
+        if score >= best_score:
+            best, best_score = candidate, score
+    return best
+
+
+def unknown_timesheet_names(
+    rows: Iterable[PresenceRow], known_names: Iterable[str],
+) -> list[tuple[str, tuple[str, ...], Optional[str]]]:
+    """Люди из табеля, которых нет в employees: (имя, объекты, подсказка).
+
+    Такое имя импорт не теряет — build_people заводит по нему человека. Но
+    если это опечатка, в базе появляется второй человек, а его дни не
+    доходят до сводки. Раньше такие имена искали глазами перед импортом.
+    """
+    known = [n for n in known_names if n]
+    known_keys = {name_key(n) for n in known}
+    seen: dict[str, tuple[str, set[str]]] = {}
+    for r in rows:
+        key = name_key(r.name)
+        if not key or key in known_keys:
+            continue
+        name, sites = seen.setdefault(key, (r.name.strip(), set()))
+        sites.add(r.site_id)
+    out = [(name, tuple(sorted(sites)), suggest_known_name(name, known))
+           for name, sites in seen.values()]
+    return sorted(out, key=lambda x: x[0].casefold())
 
 
 # ──────────────────────── сборка ростера (чистая часть) ────────────────────────
@@ -324,6 +419,8 @@ class PersonRow:
     shift: str
     telegram_id: Optional[int]
     current_site_id: Optional[str]
+    # Дата отметки, по которой взят объект; None — объект не из табеля.
+    site_since: Optional[date] = None
 
 
 def build_people(
@@ -347,8 +444,13 @@ def build_people(
     а не терять на импорте.
     """
     presence = list(presence)
-    latest_site = latest_site_by_person(presence)
+    latest = latest_mark_by_person(presence)
     by_key: dict[str, PersonRow] = {}
+
+    def site_of(key: str, site: Optional[str]) -> tuple[Optional[str], Optional[date]]:
+        if key in latest:
+            return latest[key][1], latest[key][0]
+        return site, None
 
     def merge(full_name: str, shift: str, site: Optional[str]) -> None:
         key = name_key(full_name)
@@ -356,10 +458,11 @@ def build_people(
             return
         cur = by_key.get(key)
         if cur is None:
+            sid, since = site_of(key, site)
             by_key[key] = PersonRow(
                 full_name=full_name.strip(), name_key=key, shift=shift,
                 telegram_id=driver_tgids.get(key),
-                current_site_id=latest_site.get(key) or site,
+                current_site_id=sid, site_since=since,
             )
             return
         # Первое написание (из employees) не перезаписываем: HR-справочник
@@ -367,7 +470,7 @@ def build_people(
         if cur.shift == "unknown" and shift != "unknown":
             cur.shift = shift
         if cur.current_site_id is None:
-            cur.current_site_id = latest_site.get(key) or site
+            cur.current_site_id, cur.site_since = site_of(key, site)
 
     for raw_name, raw_shift in employees:
         shift, site = split_shift_and_site(raw_shift)

@@ -34,6 +34,7 @@ from .importer import (
     parse_timesheet,
     resolve_telegram_conflicts,
     sites_referenced,
+    unknown_timesheet_names,
 )
 from .cardlog import day_cards
 from .store import _connect, enabled
@@ -70,8 +71,8 @@ WHERE telegram_id = ANY(%s) AND name_key <> ALL(%s)
 """
 
 PERSON_UPSERT = """
-INSERT INTO person (full_name, name_key, shift, telegram_id, current_site_id)
-VALUES (%s, %s, %s, %s, %s)
+INSERT INTO person (full_name, name_key, shift, telegram_id, current_site_id, site_since)
+VALUES (%s, %s, %s, %s, %s, %s)
 ON CONFLICT (name_key) DO UPDATE SET
     full_name       = EXCLUDED.full_name,
     -- 'unknown' не затирает уже известную смену: табель знает человека,
@@ -80,8 +81,19 @@ ON CONFLICT (name_key) DO UPDATE SET
                            THEN EXCLUDED.shift ELSE person.shift END,
     telegram_id     = COALESCE(EXCLUDED.telegram_id, person.telegram_id),
     -- Текущий объект следует за последней отметкой: переезд человека виден
-    -- из табеля, вести колонку руками не нужно (решение гриля №4).
-    current_site_id = COALESCE(EXCLUDED.current_site_id, person.current_site_id),
+    -- из табеля, вести колонку руками не нужно (решение гриля №4). Но старый
+    -- табель не отменяет более поздний перевод по списку (п.2, 12/07: 131
+    -- человек): отметка должна быть свежее person.site_since.
+    current_site_id = CASE
+        WHEN EXCLUDED.current_site_id IS NULL THEN person.current_site_id
+        WHEN person.site_since IS NULL OR EXCLUDED.site_since > person.site_since
+            THEN EXCLUDED.current_site_id
+        ELSE person.current_site_id END,
+    site_since = CASE
+        WHEN EXCLUDED.current_site_id IS NULL THEN person.site_since
+        WHEN person.site_since IS NULL OR EXCLUDED.site_since > person.site_since
+            THEN EXCLUDED.site_since
+        ELSE person.site_since END,
     updated_at      = now()
 """
 
@@ -210,6 +222,9 @@ def import_roster(sheets, *, drivers_sheet: str,
     employees = [(e.name, e.shift) for e in sheets.employees_from_sheet() if e.name]
     tgids = _driver_tgids(sheets, drivers_sheet)
 
+    # Имена из табеля, которых нет в employees, — почти всегда опечатка:
+    # человек заведётся вторым, а его дни мимо сводки. Называем их сразу.
+    unknown = unknown_timesheet_names(presence_rows, [n for n, _ in employees])
     people = build_people(employees, tgids, presence_rows)
     people, tg_conflicts = resolve_telegram_conflicts(people)
     # Справочник объектов не должен зависеть от того, кто отметился на этой
@@ -256,7 +271,7 @@ def import_roster(sheets, *, drivers_sheet: str,
 
                 cur.executemany(PERSON_UPSERT, [
                     (p.full_name, p.name_key, p.shift, p.telegram_id,
-                     p.current_site_id)
+                     p.current_site_id, p.site_since)
                     for p in people
                 ])
 
@@ -330,6 +345,10 @@ def import_roster(sheets, *, drivers_sheet: str,
                     "carpool_total": after_carpool,
                     "renamed": renamed,
                     "skipped_sheets": [t for t, _ in skipped],
+                    "unknown_names": [
+                        {"name": n, "sites": list(s), "suggest": g}
+                        for n, s, g in unknown
+                    ],
                 }, ensure_ascii=False)),
             )
         presence_new = after_presence - before_presence
@@ -361,6 +380,7 @@ def import_roster(sheets, *, drivers_sheet: str,
         "carpool_problems": link_problems,
         "skipped_sheets": skipped,
         "renamed": renamed,
+        "unknown_names": unknown,
     }
 
 

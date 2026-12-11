@@ -252,7 +252,7 @@ def test_person_ids_read_after_upsert_before_presence():
 def test_param_counts_match_sql_placeholders():
     """Рассинхрон числа подстановок — отказ на первом же реальном прогоне."""
     _, db, _ = run()
-    expected = {"site": 2, "person": 5, "presence": 5, "carpool": 4}
+    expected = {"site": 2, "person": 6, "presence": 5, "carpool": 4}
     for kind, sql, seq in db.log:
         if kind != "executemany":
             continue
@@ -388,6 +388,30 @@ def test_rename_runs_before_releasing_telegram_ids():
     _, db, _ = run()
     steps = db.steps()
     assert steps.index("rename") < steps.index("release")
+
+
+def test_timesheet_names_missing_from_employees_are_reported(monkeypatch):
+    """Опечатка в табеле молча заводит в базе второго человека. Импорт должен
+    назвать такие имена и подсказать, кто это, — иначе их ищут глазами."""
+    plain = FakeSheets._values
+
+    def with_typo(self, name):
+        if "BUFFALO" in name:
+            return [HEADER, WEEKDAYS,
+                    ["1", "Badma Matsakov", "8.0", "", "", "", "", "", ""],
+                    ["2", "Badma Matsakof", "", "8.0", "", "", "", "", ""]]
+        return plain(self, name)
+
+    monkeypatch.setattr(FakeSheets, "_values", with_typo)
+    info, db, _ = run()
+    assert info["unknown_names"] == [("Badma Matsakof", ("BUFFALO",), "Badma Matsakov")]
+    audit = [p for kind, _, p in db.log if kind == "audit"]
+    assert "Badma Matsakof" in audit[-1][1]
+
+
+def test_clean_timesheets_report_no_unknown_names():
+    info, _, _ = run()
+    assert info["unknown_names"] == []
 
 
 def test_import_writes_an_audit_record():

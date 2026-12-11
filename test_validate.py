@@ -17,10 +17,15 @@ DRIVER = Driver(name="Aldar Rakshaev", tg_id=111, shift="Day")
 
 
 def mgr(driver=DRIVER, employees=(), *, drivers_by_name=None,
-        own_counts=None, carpool=None, sheet_employees=None, blocked=()):
+        own_counts=None, carpool=None, sheet_employees=None, blocked=(), held=None,
+        marks=None):
     m = SheetManager.__new__(SheetManager)
     # Запрет админа: ключи имён (db.importer.name_key), как их отдаёт база.
     m.blocked_passenger_keys = lambda: set(blocked)
+    # Открепление админом: {tg водителя: {ключи пассажиров}}.
+    m.held_passenger_keys = lambda tg: set((held or {}).get(tg, ()))
+    # Отметки табеля: (последний день в базе, {ключ: последняя отметка}) или None.
+    m.passenger_last_marks = lambda keys: marks
     employees = list(employees)
     m.get_driver = lambda tg: driver
     m.get_all_employees = lambda: employees
@@ -379,3 +384,78 @@ def test_without_blocks_nothing_changes():
     valid, _, warnings = mgr(employees=[_emp("Badma Matsakov")], blocked=set()
                              ).validate_passengers(111, ["Badma Matsakov"])
     assert [e.name for e in valid] == ["Badma Matsakov"] and not warnings
+
+
+# ─────────────────────── открепление админом (п.5) ───────────────────────
+# 7 пар за 31 день: админ открепил, водитель через 1–2 часа вписал обратно.
+
+def test_driver_cannot_readd_passenger_unlinked_by_admin():
+    valid, errors, warnings = mgr(
+        employees=[_emp("Chingiz Churiumov")], held={111: {"chingiz churiumov"}},
+    ).validate_passengers(111, ["Chingiz Churiumov"])
+    assert not valid
+    assert codes(warnings) == ["passenger_warning.unlinked"]
+    assert warnings[0].params["name"] == "Chingiz Churiumov"
+
+
+def test_other_driver_can_take_unlinked_passenger():
+    """Открепление освобождает человека для других водителей."""
+    valid, _, warnings = mgr(
+        employees=[_emp("Chingiz Churiumov")], held={999: {"chingiz churiumov"}},
+    ).validate_passengers(111, ["Chingiz Churiumov"])
+    assert [e.name for e in valid] == ["Chingiz Churiumov"] and not warnings
+
+
+def test_unlink_hold_survives_reversed_name():
+    _, _, warnings = mgr(
+        employees=[_emp("Chingiz Churiumov")], held={111: {"chingiz churiumov"}},
+    ).validate_passengers(111, ["CHURIUMOV chingiz"])
+    assert codes(warnings) == ["passenger_warning.unlinked"]
+
+
+# ─────────────────────── давно без отметок в табеле (п.8) ───────────────────────
+# 11/23: Sobirdzhon вписал Akhmadzhon (последняя отметка 10/04) вместо
+# Akmaldzhon — дни сняли, потом засчитали вручную.
+from datetime import date as _date  # noqa: E402
+
+REF = _date(2026, 12, 6)
+
+
+def test_warns_when_passenger_has_no_recent_marks_and_suggests_similar():
+    valid, _, warnings = mgr(
+        employees=[_emp("Akhmadzhon Dzhuraev"), _emp("Akmaldzhon Dzhuraev")],
+        marks=(REF, {"akhmadzhon dzhuraev": _date(2026, 10, 4),
+                     "akmaldzhon dzhuraev": _date(2026, 12, 5)}),
+    ).validate_passengers(111, ["Akhmadzhon Dzhuraev"])
+    assert [e.name for e in valid] == ["Akhmadzhon Dzhuraev"]   # только предупреждение
+    assert codes(warnings) == ["passenger_warning.stale_suggest"]
+    assert warnings[0].params == {"name": "Akhmadzhon Dzhuraev", "since": "10/04",
+                                  "suggestions": "Akmaldzhon Dzhuraev"}
+
+
+def test_stale_without_similar_active_person():
+    _, _, warnings = mgr(
+        employees=[_emp("Akhmadzhon Dzhuraev")],
+        marks=(REF, {"akhmadzhon dzhuraev": _date(2026, 10, 4)}),
+    ).validate_passengers(111, ["Akhmadzhon Dzhuraev"])
+    assert codes(warnings) == ["passenger_warning.stale"]
+
+
+def test_newcomer_without_any_marks_is_not_warned():
+    """Новичок ещё не попал в табель — это не «давно без отметок»."""
+    valid, _, warnings = mgr(employees=[_emp("Ivan Ivanov")], marks=(REF, {})
+                             ).validate_passengers(111, ["Ivan Ivanov"])
+    assert [e.name for e in valid] == ["Ivan Ivanov"] and not warnings
+
+
+def test_recent_mark_is_fine():
+    _, _, warnings = mgr(employees=[_emp("Ivan Ivanov")],
+                         marks=(REF, {"ivan ivanov": _date(2026, 11, 23)})
+                         ).validate_passengers(111, ["Ivan Ivanov"])
+    assert not warnings
+
+
+def test_without_database_no_mark_warnings():
+    _, _, warnings = mgr(employees=[_emp("Ivan Ivanov")], marks=None
+                         ).validate_passengers(111, ["Ivan Ivanov"])
+    assert not warnings

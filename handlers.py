@@ -88,6 +88,26 @@ def _delta(n: int) -> str:
     return "без изменений"
 
 
+def _unknown_names_lines(unknown, limit: int = 10) -> list[str]:
+    """Строки отчёта /db_import: люди из табеля, которых нет в employees.
+
+    Такое имя почти всегда опечатка в табеле, а импорт уже завёл по нему
+    второго человека, и его дни мимо сводки. Подсказка — самое похожее
+    имя из Car Bot, если оно достаточно похоже (db.importer.suggest_known_name).
+    """
+    if not unknown:
+        return []
+    lines = [f"\n⚠️ В табеле, но нет в employees: {len(unknown)}"]
+    for name, sites, guess in unknown[:limit]:
+        hint = f" → похоже на «{guess}»" if guess else ""
+        lines.append(f"  • {name} ({', '.join(sites)}){hint}")
+    if len(unknown) > limit:
+        lines.append(f"  … ещё {len(unknown) - limit}")
+    lines.append("  Исправь имя в табеле и повтори импорт; "
+                 "лишнюю запись склей: /db_merge Опечатка | Имя")
+    return lines
+
+
 def _means_skip(text: str) -> bool:
     """Человек хотел пропустить шаг, но попал не точно в подпись кнопки.
 
@@ -853,6 +873,8 @@ class BotHandlers:
             out.append(text)
         return out
 
+    NOTE_CODES = ("passenger_warning.stale", "passenger_warning.stale_suggest")
+
     @staticmethod
     def _suggested_options(warnings) -> list[str]:
         return [o for r in warnings if r.code == "passenger_warning.not_found_suggest"
@@ -873,6 +895,10 @@ class BotHandlers:
         names = split_passenger_names(update.effective_message.text)
 
         valid, errors, warnings = self.sheets.validate_passengers(tg_id, names)
+        # П.8: «давно без отметок» — пассажир вписан, это подсказка водителю,
+        # а не отказ: ни в «Не добавлены», ни в админ-чат.
+        notes = [w for w in warnings if w.code in self.NOTE_CODES]
+        warnings = [w for w in warnings if w.code not in self.NOTE_CODES]
         await self._report_refusals(context, update, names, errors + warnings)
         options = self._suggested_options(warnings)
 
@@ -992,6 +1018,9 @@ class BotHandlers:
         if warnings:
             parts.append(t("passengers.skipped", tg_id=tg_id,
                            names="\n".join(self._render_reasons(warnings, tg_id))))
+        if notes:
+            parts.append(t("passengers.notes", tg_id=tg_id,
+                           names="\n".join(self._render_reasons(notes, tg_id))))
 
         await self._weekly_answered_by_edit(context, update, tg_id)
 
@@ -1885,7 +1914,8 @@ class BotHandlers:
             await self._reply(
                 update,
                 "/unlink <имя пассажира>\n\n"
-                "Освобождает человека: его сможет записать другой водитель.",
+                "Освобождает человека: его сможет записать другой водитель.\n"
+                "Этот же водитель впишет его снова только после /allow <имя>.",
                 reply_markup=self.kb_main(uid),
             )
             return
@@ -1909,6 +1939,16 @@ class BotHandlers:
             return
 
         tg_id, водитель = hit
+        # П.5: водитель вписывал открепленного обратно через 1–2 часа —
+        # пара держится до /allow. Сбой записи не отменяет открепление.
+        from db import holds
+
+        try:
+            await asyncio.to_thread(holds.add, tg_id, name, by=f"admin:{uid}", driver=водитель)
+            held = True
+        except Exception:
+            logger.exception("unlink hold failed")
+            held = False
         delivered = await self._notify_driver_unlinked(
             context, tg_id, "unlink.driver_notice", passenger=name)
         await self.log_admin(
@@ -1919,10 +1959,12 @@ class BotHandlers:
         notice = ("Водителю отправлено уведомление." if delivered else
                   "⚠️ Водителю не удалось отправить уведомление — возможно, он"
                   " заблокировал бота. Предупредите его сами.")
+        hold_note = (f"Сам {водитель} впишет его снова только после /allow {name}." if held else
+                     "⚠️ Запомнить открепление не удалось — водитель может вписать его обратно.")
         await self._reply(
             update,
             f"✅ «{name}» откреплён от водителя {водитель}.\n\n{notice}\n\n"
-            "Теперь его может записать любой другой.",
+            f"Теперь его может записать любой другой. {hold_note}",
             reply_markup=self.kb_main(uid),
         )
 
@@ -1990,26 +2032,32 @@ class BotHandlers:
         if uid not in self.config.ADMIN_USER_IDS:
             return
 
-        from db import blocks
+        from db import blocks, holds
 
         name = " ".join(context.args or []).strip()
         if not name:
             await self._reply(
-                update, "/allow <имя>\n\nСнимает запрет /block: человека снова можно вписывать.",
+                update, "/allow <имя>\n\nСнимает запрет /block и открепления /unlink:"
+                " человека снова можно вписывать.",
                 reply_markup=self.kb_main(uid))
             return
         try:
             full = await asyncio.to_thread(blocks.remove, name, by=f"admin:{uid}")
+            released = await asyncio.to_thread(holds.release, name, by=f"admin:{uid}")
         except Exception as e:
             logger.exception("allow failed")
             await self._reply(update, f"❌ Ошибка: {e}", reply_markup=self.kb_main(uid))
             return
-        if not full:
+        if not full and not released:
             await self._reply(update, f"На «{name}» запрета не было.",
                               reply_markup=self.kb_main(uid))
             return
-        await self.log_admin(context, "Passenger allowed", full, update)
-        await self._reply(update, f"✅ «{full}» снова можно вписывать.",
+        who = full or name
+        await self.log_admin(context, "Passenger allowed",
+                             f"{who} (откреплений снято: {released})", update)
+        note = (f"\nСнято откреплений: {released} — прежние водители снова могут его вписать."
+                if released else "")
+        await self._reply(update, f"✅ «{who}» снова можно вписывать.{note}",
                           reply_markup=self.kb_main(uid))
 
     async def db_status_command(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -2222,6 +2270,8 @@ class BotHandlers:
             lines.append(f"\n⚠️ Похожи на табель, но пропущены: {len(skipped)}")
             for title, reason in skipped[:6]:
                 lines.append(f"  • «{title}» — {reason}")
+
+        lines += _unknown_names_lines(info.get("unknown_names") or [])
 
         per_sheet = info["per_sheet"]
         if per_sheet and len(per_sheet) <= 12:
@@ -2542,6 +2592,18 @@ class BotHandlers:
                 lines.append(f"  • {name}: {days} дн.")
             if len(unmarked) > 8:
                 lines.append(f"  …ещё {len(unmarked) - 8}")
+
+        # Дни, снятые правилом «одна поездка — один водитель, тот же город».
+        # Если снят весь период, водителя нет и в листе — назвать здесь.
+        dropped = info.get("dropped") or []
+        if dropped:
+            lost = sorted({(driver, day) for driver, day, _, _ in dropped})
+            lines.append(f"\n✂️ Сняты дни: {len(lost)} (пассажир сам вёз, ехал у "
+                         f"другого или работал в другом городе)")
+            for driver, day, passenger, reason in dropped[:8]:
+                lines.append(f"  • {driver} {day:%m/%d}: {passenger} {reason}")
+            if len(dropped) > 8:
+                lines.append(f"  …ещё {len(dropped) - 8}")
 
         await self._reply(update, "\n".join(lines)[:4000],
                           reply_markup=self.kb_main(uid))

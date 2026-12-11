@@ -114,6 +114,29 @@ def test_report_picks_the_rule_and_runs(monkeypatch, хвост, ожидани�
     assert any("Сводка" in t for t in sent)
 
 
+def test_report_names_days_dropped_by_the_one_driver_rule(monkeypatch):
+    """Снятые правилом «одна поездка — один водитель, тот же город» дни видны в
+    ответе: если снят весь период, водителя нет и в листе сводки."""
+    from datetime import date
+    from db import svodka
+
+    def fake_export(sheets, start, end, *, mode="fair"):
+        return {"enabled": True, "weeks": ["11/30 - 12/06"], "written": {}, "unmarked": [],
+                "mode": mode,
+                "dropped": [("FARRUKHJON Muminov", date(2026, 12, 2), "JAMSHED OLIMOV",
+                             "работал в Brownsville"),
+                            ("FARRUKHJON Muminov", date(2026, 12, 3), "JAMSHED OLIMOV",
+                             "работал в Brownsville")]}
+
+    monkeypatch.setattr(svodka, "export", fake_export)
+    h, sent = _bot()
+    asyncio.run(h.db_report_command(_update(), _ctx("2026-11-30", "2026-12-06")))
+
+    report = sent[-1]
+    assert "Сняты дни: 2" in report
+    assert "FARRUKHJON Muminov 12/02: JAMSHED OLIMOV работал в Brownsville" in report
+
+
 def test_report_rejects_bad_dates():
     h, sent = _bot()
     asyncio.run(h.db_report_command(_update(), _ctx("вчера", "сегодня")))
@@ -171,18 +194,20 @@ def test_block_without_args_lists_current_blocks(monkeypatch):
 
 
 def test_allow_lifts_and_reports(monkeypatch):
-    from db import blocks
+    from db import blocks, holds
 
     monkeypatch.setattr(blocks, "remove", lambda name, by="admin": "Ali Shonazarov")
+    monkeypatch.setattr(holds, "release", lambda name, by="admin": 0)
     h, sent = _bot()
     asyncio.run(h.allow_command(_update(), _ctx("Ali", "Shonazarov")))
     assert "Ali Shonazarov" in sent[0] and "можно" in sent[0]
 
 
 def test_allow_when_nothing_was_blocked(monkeypatch):
-    from db import blocks
+    from db import blocks, holds
 
     monkeypatch.setattr(blocks, "remove", lambda name, by="admin": None)
+    monkeypatch.setattr(holds, "release", lambda name, by="admin": 0)
     h, sent = _bot()
     asyncio.run(h.allow_command(_update(), _ctx("Ali", "Shonazarov")))
     assert "не было" in sent[0]
@@ -198,3 +223,58 @@ def test_block_is_admin_only(monkeypatch):
     upd.effective_user.id = 999999
     asyncio.run(h.block_command(upd, _ctx("Ali", "Shonazarov")))
     assert not sent and not called
+
+
+# ─────────────── /db_import: имена из табеля, которых нет в employees ───────────────
+
+def test_import_report_names_unknown_timesheet_people_with_hint():
+    lines = H._unknown_names_lines([
+        ("Maria Farfan", ("OPENCOLO",), None),
+        ("Viktor Iliin", ("MELTECH", "TULANE"), "Viktor Ilin"),
+    ])
+    text = "\n".join(lines)
+    assert "нет в employees: 2" in text
+    assert "Viktor Iliin (MELTECH, TULANE) → похоже на «Viktor Ilin»" in text
+    assert "Maria Farfan (OPENCOLO)" in text and "Maria Farfan (OPENCOLO) →" not in text
+    assert "/db_merge" in text
+
+
+def test_import_report_is_silent_when_all_names_known():
+    assert H._unknown_names_lines([]) == []
+
+
+def test_import_report_caps_the_list():
+    many = [(f"Person {i:02d}", ("TULANE",), None) for i in range(15)]
+    text = "\n".join(H._unknown_names_lines(many))
+    assert "Person 09" in text and "Person 10" not in text
+    assert "ещё 5" in text
+
+
+# ─────────────────────── /unlink держит пару до /allow (п.5) ───────────────────────
+
+def test_unlink_remembers_the_driver_until_allow(monkeypatch):
+    from db import holds
+
+    seen = {}
+    monkeypatch.setattr(holds, "add", lambda tg, name, *, by="admin", driver="": seen.update(
+        tg=tg, name=name, by=by, driver=driver))
+    h, sent = _bot(SimpleNamespace(
+        unlink_passenger_everywhere=lambda name, except_tgid: (555, "Vadzim Papko")))
+
+    async def _notify(*a, **k):
+        return True
+
+    h._notify_driver_unlinked = _notify
+    asyncio.run(h.unlink_command(_update(), _ctx("Saifullin", "Timur")))
+    assert seen == {"tg": 555, "name": "Saifullin Timur", "by": f"admin:{ADMIN_ID}", "driver": "Vadzim Papko"}
+    assert "/allow Saifullin Timur" in sent[0]
+
+
+def test_allow_releases_unlink_holds(monkeypatch):
+    from db import blocks, holds
+
+    monkeypatch.setattr(blocks, "remove", lambda name, by="admin": None)
+    monkeypatch.setattr(holds, "release", lambda name, by="admin": 2)
+    h, sent = _bot()
+    asyncio.run(h.allow_command(_update(), _ctx("Saifullin", "Timur")))
+    assert "не было" not in sent[0] and "2" in sent[0]

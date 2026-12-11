@@ -148,6 +148,26 @@ def test_saving_passengers_answers_the_weekly_check(state):
     assert not mgr.is_pending(DRIVER_ID), "правка списка = список актуален"
 
 
+def test_stale_passenger_is_added_with_a_note_not_a_refusal(state):
+    """П.8: пассажир вписан, но давно без отметок — это подсказка, а не отказ."""
+    path, _ = state
+    writes = []
+    stale = Reason("passenger_warning.stale_suggest", {
+        "name": "Badma Matsakov", "since": "11/20", "suggestions": "Badma Matsakova"})
+    sheets = _saving_sheets(writes)
+    sheets.validate_passengers = lambda tg, names: (
+        [Employee(name="Badma Matsakov", shift="Day")], [], [stale])
+    h, replies, admin = _bot(path, sheets)
+
+    asyncio.run(h.add_passengers_input(_update("Badma Matsakov"), _ctx()))
+
+    text = replies[-1][0]
+    assert writes, "пассажир должен сохраниться"
+    assert t("passenger_warning.stale_suggest", tg_id=DRIVER_ID, **stale.params) in text
+    assert t("passengers.skipped", tg_id=DRIVER_ID, names="").strip() not in text
+    assert not any(title == "Passengers refused" for title, _ in admin)
+
+
 def test_removing_a_passenger_answers_the_weekly_check(state):
     path, mgr = state
     mgr.add_pending(DRIVER_ID, "day")

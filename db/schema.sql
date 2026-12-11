@@ -107,6 +107,26 @@ SELECT * FROM (VALUES
 ) AS seed(id, name, aliases)
 WHERE NOT EXISTS (SELECT 1 FROM site);
 
+-- Город объекта. Пассажир, который в этот день работал только в другом
+-- городе, не мог ехать с водителем, и в сводке не засчитывается (решение
+-- 12/09). Объекты одного города — Tulane и Meltech (Мемфис); у остальных
+-- города нет, и объект сам себе город. Засев один раз, при появлении
+-- колонки: дальше город, как и весь справочник, правит администратор.
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM information_schema.columns
+                   WHERE table_schema = current_schema()
+                     AND table_name = 'site' AND column_name = 'city') THEN
+        ALTER TABLE site ADD COLUMN city text;
+        UPDATE site SET city = 'Memphis' WHERE id IN ('TULANE', 'MELTECH');
+    END IF;
+END $$;
+
+CREATE OR REPLACE FUNCTION site_city(p_site text)
+RETURNS text LANGUAGE sql STABLE AS $$
+    SELECT COALESCE((SELECT s.city FROM site s WHERE s.id = p_site), p_site)
+$$;
+
 -- Сколько пассажиров нужно, чтобы день засчитался в доплату. По умолчанию
 -- два; объект может требовать больше (Childress — трое с 19.10.2026).
 -- История, а не колонка в site: пересчёт прошлой недели должен идти по
@@ -150,6 +170,9 @@ CREATE TABLE IF NOT EXISTS person (
 -- 52 новых» ответить нечем: импорт трогает updated_at у всех строк сразу.
 -- У записей, созданных до появления колонки, дата будет датой миграции.
 ALTER TABLE person ADD COLUMN IF NOT EXISTS created_at timestamptz NOT NULL DEFAULT now();
+-- С какой даты известен current_site_id (отметка табеля или перевод по списку).
+-- Импорт старых табелей не возвращает человека на прежний объект (п.2, 12/10).
+ALTER TABLE person ADD COLUMN IF NOT EXISTS site_since date;
 
 CREATE INDEX IF NOT EXISTS person_site_idx ON person (current_site_id);
 CREATE INDEX IF NOT EXISTS person_shift_idx ON person (shift);
@@ -332,4 +355,18 @@ CREATE TABLE IF NOT EXISTS passenger_block (
     reason      text        NOT NULL DEFAULT '',
     blocked_by  text        NOT NULL DEFAULT '',
     blocked_at  timestamptz NOT NULL DEFAULT now()
+);
+
+-- Открепление админом (п.5 недочётов, 12/10): водитель вписывал открепленного
+-- пассажира обратно через 1–2 часа (7 пар за 31 день). Пара «водитель —
+-- пассажир» держится, пока админ не разрешит (/allow <имя>); другие водители
+-- вписывают этого человека как обычно. Ключ водителя — telegram_id (с ним
+-- приходит запрос), пассажира — name_key, как у passenger_block.
+CREATE TABLE IF NOT EXISTS unlink_hold (
+    driver_tg   bigint      NOT NULL,
+    name_key    text        NOT NULL,
+    full_name   text        NOT NULL,
+    held_by     text        NOT NULL DEFAULT '',
+    held_at     timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (driver_tg, name_key)
 );
