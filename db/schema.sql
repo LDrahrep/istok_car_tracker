@@ -225,8 +225,8 @@ CREATE TABLE IF NOT EXISTS carpool (
     ride_date    date     NOT NULL,
     driver_id    bigint   NOT NULL REFERENCES person(id) ON DELETE CASCADE,
     passenger_id bigint   NOT NULL REFERENCES person(id) ON DELETE CASCADE,
-    -- Номера мест не выдумка: в листе это колонки Passenger1..4.
-    seat         smallint NOT NULL CHECK (seat BETWEEN 1 AND 4),
+    -- Номера мест не выдумка: в листе это колонки Passenger1..6.
+    seat         smallint NOT NULL CHECK (seat BETWEEN 1 AND 6),
     source       text     NOT NULL,   -- 'snapshot' | 'bot' | 'admin'
     created_at   timestamptz NOT NULL DEFAULT now(),
 
@@ -234,11 +234,25 @@ CREATE TABLE IF NOT EXISTS carpool (
     -- то есть только один водитель. Это и есть правило «уже записан
     -- к другому водителю», но теперь его невозможно нарушить.
     CONSTRAINT carpool_pk PRIMARY KEY (ride_date, passenger_id),
-    -- Вместимость как уникальность: пятому пассажиру некуда сесть,
-    -- все четыре номера заняты. Без триггеров и счётчиков.
+    -- Вместимость как уникальность: седьмому пассажиру некуда сесть,
+    -- все шесть номеров заняты. Без триггеров и счётчиков.
     CONSTRAINT carpool_seat_uniq UNIQUE (ride_date, driver_id, seat),
     CONSTRAINT carpool_not_self CHECK (driver_id <> passenger_id)
 );
+
+-- 12/11/2026: шесть мест вместо четырёх (Suburban и минивэны на пять-шесть
+-- человек). Рабочая база создана с CHECK (seat BETWEEN 1 AND 4) — расширяем
+-- один раз, при старте; дальше условие ложно и блок ничего не делает.
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_constraint
+               WHERE conname = 'carpool_seat_check'
+                 AND conrelid = 'carpool'::regclass
+                 AND pg_get_constraintdef(oid) LIKE '%<= 4)%') THEN
+        ALTER TABLE carpool DROP CONSTRAINT carpool_seat_check;
+        ALTER TABLE carpool ADD CONSTRAINT carpool_seat_check CHECK (seat BETWEEN 1 AND 6);
+    END IF;
+END $$;
 
 CREATE INDEX IF NOT EXISTS carpool_driver_date_idx ON carpool (driver_id, ride_date);
 CREATE INDEX IF NOT EXISTS carpool_date_idx ON carpool (ride_date);

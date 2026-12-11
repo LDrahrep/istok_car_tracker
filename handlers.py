@@ -17,8 +17,8 @@ from config import Buttons
 from i18n import t, button, set_user_lang, is_button
 from intent import parse_yes_no_intent
 from locales import LANGUAGE_NAMES
-from models import (Driver, DriverPassengers, Reason, ShiftType, normalize_text,
-                    split_passenger_names)
+from models import (MAX_PASSENGERS, Driver, DriverPassengers, Reason, ShiftType,
+                    normalize_text, split_passenger_names)
 from phones import normalize as normalize_phone
 from persistence import get_state_manager
 from sheets import suggest_names
@@ -26,7 +26,6 @@ from sheets import suggest_names
 logger = logging.getLogger(__name__)
 
 # Жёсткий предел вместимости карпула — тот же, что в schema БД.
-MAX_PASSENGERS = 4
 
 # Упавший вечерний снимок повторяется через 10 минут, не больше трёх раз:
 # так обрыв связи в 21:05 не оставляет день без снимка до перезапуска бота.
@@ -954,9 +953,9 @@ class BotHandlers:
             if normalize_text(name) not in existing_norm:
                 merged.append(name)
 
-        if len(merged) > 4:
-            overflow = [n for n in merged[4:] if n in new_names]
-            merged = merged[:4]
+        if len(merged) > MAX_PASSENGERS:
+            overflow = [n for n in merged[MAX_PASSENGERS:] if n in new_names]
+            merged = merged[:MAX_PASSENGERS]
             for name in overflow:
                 warnings.append(Reason("passengers.max_reached", {"name": name}))
 

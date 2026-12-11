@@ -17,6 +17,8 @@ import logging
 from datetime import date, timedelta
 from typing import Iterable, Optional
 
+from .capture import MAX_PASSENGERS
+
 logger = logging.getLogger(__name__)
 
 # Человек, которого нет в ростере, заводится на лету — так же, как это
@@ -94,7 +96,7 @@ def sync_carpool(tg_id: int, driver_name: str, passengers: Iterable[str],
                 admin = dict(cur.fetchall())          # пассажир -> место
                 taken = set(admin.values())
                 written, skipped = 0, []
-                for col, name in enumerate(passengers[:4], start=1):
+                for col, name in enumerate(passengers[:MAX_PASSENGERS], start=1):
                     pid = _person_id(cur, name)
                     if pid is None or pid == driver_id:
                         skipped.append(name)
@@ -103,7 +105,7 @@ def sync_carpool(tg_id: int, driver_name: str, passengers: Iterable[str],
                         continue
                     # Место = колонка PassengerN; занято ручной строкой — первое свободное.
                     seat = col if col not in taken else next(
-                        (s for s in range(1, 5) if s not in taken), None)
+                        (s for s in range(1, MAX_PASSENGERS + 1) if s not in taken), None)
                     if seat is None:
                         skipped.append(name)
                         continue

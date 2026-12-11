@@ -56,7 +56,7 @@ def _utc_available() -> bool:
 
 CAPTURE_TZ = _business_tz()
 
-MAX_PASSENGERS = 4
+MAX_PASSENGERS = 6  # = models.MAX_PASSENGERS (12/11/2026)
 SNAPSHOT_KEY_RE = re.compile(r"^SK\|(\d{4}-\d{2}-\d{2})\|")
 
 

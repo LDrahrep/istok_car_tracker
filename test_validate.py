@@ -139,11 +139,11 @@ def test_reversed_name_order_still_matches():
     assert [e.name for e in valid] == ["Matsakov Badma"]
 
 
-def test_more_than_four_are_cut():
-    emps = [Employee(name=f"Pass {i}", shift="Day") for i in range(6)]
+def test_more_than_six_are_cut():
+    emps = [Employee(name=f"Pass {i}", shift="Day") for i in range(8)]
     valid, _, warnings = mgr(employees=emps).validate_passengers(
-        111, [f"Pass {i}" for i in range(6)])
-    assert len(valid) == 4
+        111, [f"Pass {i}" for i in range(8)])
+    assert len(valid) == 6
     assert "passenger_warning.too_many" in codes(warnings)
 
 

@@ -12,6 +12,8 @@ from google.oauth2.service_account import Credentials
 
 
 from models import (
+    MAX_PASSENGERS,
+    PASSENGER_KEYS,
     Reason,
     Driver,
     DriverPassengers,
@@ -500,7 +502,7 @@ class SheetManager:
     def _card_passengers(self, headers, row) -> list[str]:
         d = self._row_dict(headers, row)
         return [str(d.get(k) or "").strip()
-                for k in ("Passenger1", "Passenger2", "Passenger3", "Passenger4")
+                for k in PASSENGER_KEYS
                 if str(d.get(k) or "").strip()]
 
     def _trace_card(self, tg_id: int, driver_name: str, before, after):
@@ -547,7 +549,7 @@ class SheetManager:
             col_letter = SheetManager._col_letter(tg_col)
             updates.append({"range": f"{col_letter}{existing}", "values": [[str(dp.driver_tgid)]]})
 
-            for i, key in enumerate(("Passenger1", "Passenger2", "Passenger3", "Passenger4")):
+            for i, key in enumerate(PASSENGER_KEYS):
                 put(key, dp.passengers[i] if i < len(dp.passengers) else "")
 
             before = self._card_passengers(headers, values[existing - 1])
@@ -562,7 +564,7 @@ class SheetManager:
                 row_out[col["Name"]] = dp.driver_name
             row_out[tg_col] = str(dp.driver_tgid)
 
-            for idx, key in enumerate(("Passenger1", "Passenger2", "Passenger3", "Passenger4")):
+            for idx, key in enumerate(PASSENGER_KEYS):
                 if key in col:
                     row_out[col[key]] = dp.passengers[idx] if idx < len(dp.passengers) else ""
 
@@ -710,7 +712,7 @@ class SheetManager:
     def find_driver_for_passenger(self, passenger_name: str) -> Optional[tuple[int, str]]:
         """Найти водителя, у которого указанный сотрудник записан пассажиром.
 
-        В таблице drivers_passengers пассажиры хранятся по имени (Passenger1..Passenger4),
+        В таблице drivers_passengers пассажиры хранятся по имени (Passenger1..Passenger6),
         поэтому ищем по нормализованному имени. Порядок слов не важен, как
         и в базе (`name_key`): «Akmal Shah» в чужой карточке и «Shah Akmal»
         в запросе — один человек, и пропустить его значит записать дубль.
@@ -730,12 +732,7 @@ class SheetManager:
         tg_col = col.get("telegramID")
         name_col = col.get("Name")
 
-        passenger_cols = [
-            col.get("Passenger1"),
-            col.get("Passenger2"),
-            col.get("Passenger3"),
-            col.get("Passenger4"),
-        ]
+        passenger_cols = [col.get(k) for k in PASSENGER_KEYS]
 
         for row in values[1:]:
             hit = False
@@ -1073,9 +1070,9 @@ class SheetManager:
 
             valid.append(emp)
 
-        if len(valid) > 4:
+        if len(valid) > MAX_PASSENGERS:
             warnings.append(Reason("passenger_warning.too_many"))
-            valid = valid[:4]
+            valid = valid[:MAX_PASSENGERS]
 
         # Все пассажиры уже приписаны к этому водителю
         if not valid and already_assigned and not warnings:
@@ -1333,7 +1330,7 @@ class SheetManager:
         tg_col = col.get("telegramID")
         if tg_col is None:
             return {}
-        p_cols = [col[k] for k in ("Passenger1", "Passenger2", "Passenger3", "Passenger4")
+        p_cols = [col[k] for k in PASSENGER_KEYS
                   if k in col]
         counts: dict[int, int] = {}
         for row in values[1:]:

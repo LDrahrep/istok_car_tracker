@@ -249,14 +249,15 @@ def test_card_shows_shift_and_free_seats():
     card = _card(taken=2)
     assert "Aldar Rakshaev" in card
     assert "☀️ день" in card, "смена должна быть видна"
-    assert "свободно 2 из 4" in card
+    assert "свободно 4 из 6" in card
     assert "t.me/aldar" in card
 
 
 def test_card_marks_full_car():
     """Пассажир не должен писать тому, у кого мест нет."""
-    assert "мест нет" in _card(taken=4)
-    assert "свободно" not in _card(taken=4)
+    assert "мест нет" in _card(taken=6)
+    assert "свободно" not in _card(taken=6)
+    assert "свободно 1 из 6" in _card(taken=5), "пятый — ещё не полная машина (12/11)"
 
 
 def test_card_night_shift():

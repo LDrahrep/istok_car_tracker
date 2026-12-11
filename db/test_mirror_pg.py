@@ -78,3 +78,26 @@ def test_bot_rows_are_still_rewritten(db):
     mirror.sync_carpool(TG, "Vadzim Papko", ["Samat Choibekov", "Ivan Ivanov"], day=DAY)
     mirror.sync_carpool(TG, "Vadzim Papko", ["Ivan Ivanov"], day=DAY)
     assert _rows(db) == [("Ivan Ivanov", 1, "bot")]
+
+
+def test_six_passengers_get_six_seats(db):
+    """С 12/11 в машине шесть мест (CHECK seat 1..6)."""
+    names = [f"Pass N{i}" for i in range(1, 7)]
+    for name in names:
+        db.execute("INSERT INTO person (full_name, name_key) VALUES (%s, %s)",
+                   (name, " ".join(sorted(name.lower().split()))))
+    mirror.sync_carpool(TG, "Vadzim Papko", names, day=DAY)
+    assert [(n, s) for n, s, _ in _rows(db)] == list(zip(names, range(1, 7)))
+
+
+def test_schema_widens_old_four_seat_check(db):
+    """Рабочая база создана с CHECK (seat BETWEEN 1 AND 4); схема на старте его расширяет."""
+    from pathlib import Path
+    db.execute("ALTER TABLE carpool DROP CONSTRAINT carpool_seat_check")
+    db.execute("ALTER TABLE carpool ADD CONSTRAINT carpool_seat_check CHECK (seat BETWEEN 1 AND 4)")
+    db.execute((Path(ROOT) / "db" / "schema.sql").read_text(encoding="utf-8"))
+    db.execute((Path(ROOT) / "db" / "schema.sql").read_text(encoding="utf-8"))  # идемпотентно
+    _admin_row(db, "Ivan Ivanov", 6)
+    assert ("Ivan Ivanov", 6, "admin") in _rows(db)
+    with pytest.raises(psycopg.errors.CheckViolation):
+        _admin_row(db, "Samat Choibekov", 7)

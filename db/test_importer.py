@@ -675,3 +675,13 @@ def test_totals_row_without_a_name_is_skipped():
     values = [SHIFTED_HEADER, SHIFTED_WEEKDAYS,
               ["", "", "", "", "20", "20", "20", "20", "20", "20", "20"]]
     assert parse_timesheet(values, SHIFTED_SHEET) == []
+
+
+def test_six_seats_fit_seventh_is_reported():
+    """С 12/11 в машине шесть мест; седьмой — в отчёт, а не в carpool."""
+    many = {name_key(f"Pass N{i}"): 100 + i for i in range(1, 8)}
+    rows, bad = build_carpool(
+        [(DAY, 111, "Driver One", [f"Pass N{i}" for i in range(1, 8)])],
+        {**KEYS, **many}, TGIDS)
+    assert [r.seat for r in rows] == [1, 2, 3, 4, 5, 6]
+    assert len(bad["taken"]) == 1

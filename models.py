@@ -6,6 +6,13 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Optional
 
+# Мест в машине. 12/11/2026 — шесть: у водителей Suburban и минивэны на
+# пять-шесть человек. В листе drivers_passengers Passenger1..4 стоят в E:H,
+# Passenger5..6 — после site, в J:K. Тот же лимит держат db/capture, db/export,
+# db/importer, db/mirror и CHECK seat в schema.sql.
+MAX_PASSENGERS = 6
+PASSENGER_KEYS = tuple(f"Passenger{i}" for i in range(1, MAX_PASSENGERS + 1))
+
 
 def normalize_text(s: str) -> str:
     s = (s or "").replace('\u00a0', ' ').replace('\u200b', '').replace('\ufeff', '')
@@ -185,7 +192,7 @@ class DriverPassengers:
             raise ValidationError("DriverPassengers telegramID missing")
 
         passengers = []
-        for key in ("Passenger1", "Passenger2", "Passenger3", "Passenger4"):
+        for key in PASSENGER_KEYS:
             val = (row.get(key) or "").strip()
             if val:
                 passengers.append(val)

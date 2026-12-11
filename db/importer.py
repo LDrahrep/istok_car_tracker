@@ -18,6 +18,8 @@ from datetime import date, datetime, timedelta
 from itertools import groupby
 from typing import Iterable, Optional, Sequence
 
+MAX_PASSENGERS = 6  # = models.MAX_PASSENGERS (12/11/2026)
+
 # Суффикс в имени листа-табеля → канонический объект. Опечатки реальны:
 # в таблице встречались и MELTEH, и MILTECH.
 SITE_ALIASES = {
@@ -637,7 +639,7 @@ def build_carpool(
                     bad["taken"].append((ride_date, raw, seen.get(key, owner[pid]), driver_id))
                     continue
                 seat += 1
-                if seat > 4:
+                if seat > MAX_PASSENGERS:
                     bad["taken"].append((ride_date, raw, driver_id, None))
                     continue
                 seen[key] = driver_id

@@ -8,7 +8,8 @@ const CONFIG = {
   week2: 'week2',
   week3: 'week3',
   week4: 'week4',
-  // Passenger1..Passenger4 = E:H (0-based индексы: E=4, H=7)
+  // Passenger1..Passenger4 = E:H (0-based индексы: E=4, H=7). Passenger5..6 с 12/11/2026
+  // стоят после site (J:K); пометка «2 and more» по E:H верна: пятый бывает, только когда E:H полны.
   passengerColStart: 4,
   passengerColEnd: 7,
   // Доп. колонки в week*
@@ -242,6 +243,8 @@ function buildPassengerToDriverMap_() {
   const p2 = pickHeaderIndex_(h, ['passenger2', 'passenger 2']);
   const p3 = pickHeaderIndex_(h, ['passenger3', 'passenger 3']);
   const p4 = pickHeaderIndex_(h, ['passenger4', 'passenger 4']);
+  const p5 = pickHeaderIndex_(h, ['passenger5', 'passenger 5']);
+  const p6 = pickHeaderIndex_(h, ['passenger6', 'passenger 6']);
   if (cDriverName == null || cTgid == null) return new Map();
   const values = dp.getRange(2, 1, lastRow - 1, lastCol).getValues();
   const m = new Map();
@@ -250,7 +253,7 @@ function buildPassengerToDriverMap_() {
     const driverTgid = String(row[cTgid] ?? '').trim();
     if (!driverName || !driverTgid) return;
     m.set(normName_(driverName), { driverName, driverTgid });
-    [p1, p2, p3, p4].forEach(ci => {
+    [p1, p2, p3, p4, p5, p6].forEach(ci => {
       if (ci == null) return;
       const passenger = String(row[ci] ?? '').trim();
       if (!passenger) return;
@@ -359,7 +362,9 @@ function removePassengerOnlyFromDriversPassengers_(employeeName) {
   const p2 = pickHeaderIndex_(h, ['passenger2', 'passenger 2']);
   const p3 = pickHeaderIndex_(h, ['passenger3', 'passenger 3']);
   const p4 = pickHeaderIndex_(h, ['passenger4', 'passenger 4']);
-  const passengerCols = [p1, p2, p3, p4].filter(c => c != null);
+  const p5 = pickHeaderIndex_(h, ['passenger5', 'passenger 5']);
+  const p6 = pickHeaderIndex_(h, ['passenger6', 'passenger 6']);
+  const passengerCols = [p1, p2, p3, p4, p5, p6].filter(c => c != null);
   if (!passengerCols.length) return;
   const values = dp.getRange(2, 1, lastRow - 1, lastCol).getValues();
   for (let i = 0; i < values.length; i++) {
@@ -389,7 +394,9 @@ function removeEmployeeFromDriversPassengers_(employeeName) {
   const p2 = pickHeaderIndex_(h, ['passenger2', 'passenger 2']);
   const p3 = pickHeaderIndex_(h, ['passenger3', 'passenger 3']);
   const p4 = pickHeaderIndex_(h, ['passenger4', 'passenger 4']);
-  const passengerCols = [p1, p2, p3, p4].filter(c => c != null);
+  const p5 = pickHeaderIndex_(h, ['passenger5', 'passenger 5']);
+  const p6 = pickHeaderIndex_(h, ['passenger6', 'passenger 6']);
+  const passengerCols = [p1, p2, p3, p4, p5, p6].filter(c => c != null);
   const values = dp.getRange(2, 1, lastRow - 1, lastCol).getValues();
   for (let i = 0; i < values.length; i++) {
     const rowIdx = i + 2;
@@ -613,7 +620,9 @@ function getYesterdaySnapshot_(ss, empName) {
   var p2 = pickHeaderIndex_(h, ['passenger2', 'passenger 2']);
   var p3 = pickHeaderIndex_(h, ['passenger3', 'passenger 3']);
   var p4 = pickHeaderIndex_(h, ['passenger4', 'passenger 4']);
-  var passengerCols = [p1, p2, p3, p4].filter(function(c) { return c != null; });
+  var p5 = pickHeaderIndex_(h, ['passenger5', 'passenger 5']);
+  var p6 = pickHeaderIndex_(h, ['passenger6', 'passenger 6']);
+  var passengerCols = [p1, p2, p3, p4, p5, p6].filter(function(c) { return c != null; });
 
   if (cName == null || cSK == null) return null;
 
@@ -708,7 +717,9 @@ function performShiftChangeWithLogging_(row, oldShift, newShift, actionLog) {
   var p2 = pickHeaderIndex_(h, ['passenger2', 'passenger 2']);
   var p3 = pickHeaderIndex_(h, ['passenger3', 'passenger 3']);
   var p4 = pickHeaderIndex_(h, ['passenger4', 'passenger 4']);
-  var passengerCols = [p1, p2, p3, p4].filter(function(c) { return c != null; });
+  var p5 = pickHeaderIndex_(h, ['passenger5', 'passenger 5']);
+  var p6 = pickHeaderIndex_(h, ['passenger6', 'passenger 6']);
+  var passengerCols = [p1, p2, p3, p4, p5, p6].filter(function(c) { return c != null; });
 
   var dpValues = dp.getRange(2, 1, dpLastRow - 1, dpLastCol).getValues();
   var target = normName_(empName);
@@ -1449,10 +1460,12 @@ function getSnapshotsForWeek_(weekSheet) {
   var p2 = pickHeaderIndex_(h, ['passenger2', 'passenger 2']);
   var p3 = pickHeaderIndex_(h, ['passenger3', 'passenger 3']);
   var p4 = pickHeaderIndex_(h, ['passenger4', 'passenger 4']);
+  var p5 = pickHeaderIndex_(h, ['passenger5', 'passenger 5']);
+  var p6 = pickHeaderIndex_(h, ['passenger6', 'passenger 6']);
 
   if (cName == null || cSK == null) return {};
 
-  var passengerCols = [p1, p2, p3, p4].filter(function(c) { return c != null; });
+  var passengerCols = [p1, p2, p3, p4, p5, p6].filter(function(c) { return c != null; });
   var data = weekSheet.getRange(2, 1, lastRow - 1, lastCol).getValues();
   var byDate = {};
 
