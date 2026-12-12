@@ -31,8 +31,23 @@ CREATE TABLE IF NOT EXISTS carpool_snapshot (
     capture_count integer     NOT NULL DEFAULT 1,
 
     CONSTRAINT carpool_snapshot_pk PRIMARY KEY (telegram_id, snapshot_date),
-    CONSTRAINT carpool_snapshot_max_4 CHECK (cardinality(passengers) <= 4)
+    CONSTRAINT carpool_snapshot_max_6 CHECK (cardinality(passengers) <= 6)
 );
+
+-- С 12/11/2026 в машине шесть мест (models.MAX_PASSENGERS). Рабочая база
+-- создана с carpool_snapshot_max_4: одна карточка с пятью пассажирами валила
+-- весь вечерний снимок (одна транзакция), и день оставался без снимка.
+DO $$ BEGIN
+  IF EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'carpool_snapshot_max_4'
+             AND conrelid = 'carpool_snapshot'::regclass) THEN
+    ALTER TABLE carpool_snapshot DROP CONSTRAINT carpool_snapshot_max_4;
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'carpool_snapshot_max_6'
+                 AND conrelid = 'carpool_snapshot'::regclass) THEN
+    ALTER TABLE carpool_snapshot ADD CONSTRAINT carpool_snapshot_max_6
+      CHECK (cardinality(passengers) <= 6);
+  END IF;
+END $$;
 
 CREATE INDEX IF NOT EXISTS carpool_snapshot_date_idx
     ON carpool_snapshot (snapshot_date);
