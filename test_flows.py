@@ -26,6 +26,7 @@ import handlers as H
 import persistence
 import weekly
 from i18n import t
+from locales import LOCALES
 from models import Driver, DriverPassengers, Employee, Reason
 
 DRIVER_ID = 111
@@ -546,10 +547,38 @@ def test_reaching_the_threshold_tells_the_driver_the_date(state):
 
     asyncio.run(h.add_passengers_input(_update("Badma Matsakov"), _ctx()))
 
-    expected = t("passengers.threshold_reached", tg_id=DRIVER_ID, count=2, date="12/03")
+    expected = t("passengers.threshold_reached", tg_id=DRIVER_ID, count=2, date="12/03",
+          button=t("btn.add_passengers", tg_id=DRIVER_ID))
     assert replies[-1][0] == expected
     assert "@ldrahrep" in expected and "12/03" in expected
     assert t("passengers.saved", tg_id=DRIVER_ID) in replies[-2][0]
+
+
+def test_threshold_notice_says_more_passengers_can_be_added(state):
+    """«В машине 2 — засчитываются» водитель принял за потолок и спросил,
+    почему нельзя третьего (Saidmirzoev Eraj 12/13). Сообщение должно
+    сказать, что добавить можно ещё и как."""
+    path, _ = state
+    h, replies, _ = _bot(path, _saving_sheets([]))
+    _threshold(h, 2)
+
+    asyncio.run(h.add_passengers_input(_update("Badma Matsakov"), _ctx()))
+
+    notice = _notices(replies)[0]
+    assert t("btn.add_passengers", tg_id=DRIVER_ID) in notice
+    assert "6" in notice
+
+
+@pytest.mark.parametrize("lang", sorted(LOCALES))
+def test_threshold_notice_reads_right_in_every_language(lang):
+    button = t("btn.add_passengers", lang=lang)
+    for count in (2, 3, 5, 6):
+        text = t("passengers.threshold_reached", lang=lang, count=count,
+                 date="12/03", button=button)
+        assert button in text and "12/03" in text and str(count) in text
+        assert "{" not in text and "@ldrahrep" in text
+    five = t("passengers.threshold_reached", lang="ru", count=5, date="12/03", button="b")
+    assert "5 пассажира" not in five, "число не склоняем: «Пассажиров в машине: 5»"
 
 
 def test_no_notice_when_the_threshold_was_already_reached(state):
@@ -618,7 +647,8 @@ def test_notice_also_comes_with_a_name_suggestion(state):
 
     assert nxt == H.ST_ADD_PASSENGERS, "подсказка имени держит диалог открытым"
     assert _notices(replies) == [
-        t("passengers.threshold_reached", tg_id=DRIVER_ID, count=2, date="12/03")]
+        t("passengers.threshold_reached", tg_id=DRIVER_ID, count=2, date="12/03",
+          button=t("btn.add_passengers", tg_id=DRIVER_ID))]
 
 
 def test_saved_reply_does_not_wait_for_the_database(state):

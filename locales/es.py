@@ -106,7 +106,7 @@ STRINGS = {
     "passengers.not_a_driver": "Primero debes ser conductor.\nToca \"{button}\" y completa tus datos.",
     "passengers.added": "👥 Se agregó a:\n{names}",
     "passengers.saved": "✅ Pasajeros guardados.",
-    "passengers.threshold_reached": f"🚗 Ya tienes {{count}} pasajeros en tu auto: tus días de conductor cuentan desde el {{date}}.\nSi ya llevabas a estas personas antes y las agregaste recién ahora, escribe a {_ADMIN}.",
+    "passengers.threshold_reached": f"🚗 Pasajeros en tu auto: {{count}}. Tus días de conductor cuentan desde el {{date}}.\n¿Llevas a más personas? Agrégalas también con «{{button}}»: caben hasta 6 por auto.\nSi ya llevabas a estas personas antes y las agregaste recién ahora, escribe a {_ADMIN}.",
     "passengers.skipped": "⛔ No se agregó a:\n{names}",
     "passengers.notes": "⚠️ Revisa:\n{names}",
     "passengers.shift_cleanup": "⚠️ Se quitaron estos pasajeros por cambio de turno:\n{names}",
