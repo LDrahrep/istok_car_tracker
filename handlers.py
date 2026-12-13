@@ -1063,7 +1063,8 @@ class BotHandlers:
             return None
         try:
             await self._reply(update, t("passengers.threshold_reached", tg_id=tg_id,
-                                        count=after, date=day.strftime("%m/%d")))
+                                        count=after, date=day.strftime("%m/%d"),
+                                        button=t("btn.add_passengers", tg_id=tg_id)))
         except Exception:  # noqa: BLE001
             logger.warning("сообщение о пороге не ушло", exc_info=True)
             return None
