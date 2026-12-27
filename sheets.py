@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import time
 import logging
-from typing import Optional
+from typing import Callable, Optional
 
 import gspread
 import difflib
@@ -37,8 +37,13 @@ _RETRY_BASE_WAIT = 10  # seconds
 _OP_CACHE_TTL = 3  # seconds
 
 
+# Ещё не вычислено (None — законный ответ: «база недоступна, без фильтра»).
+_UNSET = object()
+
+
 def suggest_names(raw: str, employees: list, driver_shift, *,
-                  any_shift: bool = False) -> tuple[list[str], list[str]]:
+                  any_shift: bool = False,
+                  keep: Optional[Callable[[str], bool]] = None) -> tuple[list[str], list[str]]:
     """Подсказки для ненайденного имени: (своя смена, другие смены).
 
     Сравниваем отсортированные слова без ударений, а не сырые строки:
@@ -50,13 +55,16 @@ def suggest_names(raw: str, employees: list, driver_shift, *,
     Свою смену возвращаем отдельно — её можно предложить кнопкой. Другие
     смены только называем: добавить такого человека всё равно нельзя,
     зато видно, чья смена устарела.
+
+    keep(имя) — кого вообще можно подсказывать (п.21: без «призраков» и
+    людей из другого города); отсеянные не занимают места в первой тройке.
     """
     key = normalize_sorted(raw)
     tokens = {t for t in key.split() if len(t) >= 4}
     same: dict[str, str] = {}
     other: dict[str, str] = {}
     for e in employees:
-        if not e.name:
+        if not e.name or (keep is not None and not keep(e.name)):
             continue
         shift = ShiftType.from_string(e.shift)
         bucket = same if (any_shift or shift == driver_shift) else other
@@ -791,6 +799,47 @@ class SheetManager:
     # Сколько дней без отметок (от последнего дня табеля в базе) — «давно».
     STALE_DAYS = 14
 
+    def suggestion_facts(self):
+        """Отметки, город объекта и дата заведения людей — для «Похожих». Сбой — None."""
+        from db import read
+
+        try:
+            return read.suggestion_facts()
+        except Exception:
+            logger.exception("suggestion_facts: база недоступна, подсказки без фильтра")
+            return None
+
+    def suggestion_filter(self, driver_name: str) -> Optional[Callable[[str], bool]]:
+        """П.21: кого можно подсказать водителю вместо ненайденного имени.
+
+        12/14 водитель принял подсказку «Alijon Akhmedov» (ни объекта, ни
+        отметок) — 8 дней сгорели; 12/07 другой получил человека из чужого
+        города. Подсказываем только тех, у кого свежие отметки (или кого
+        завели недавно — табель новичка ещё не загружен), и только из города
+        водителя. Человека нет в базе (только что внесён в Car Bot) или город
+        водителя неизвестен — этот критерий не применяем. База недоступна —
+        None, подсказки как раньше.
+        """
+        from db.importer import name_key
+
+        res = self.suggestion_facts()
+        if not res:
+            return None
+        ref, facts = res
+        driver = facts.get(name_key(driver_name or ""))
+        driver_city = driver[1] if driver else None
+
+        def keep(name: str) -> bool:
+            f = facts.get(name_key(name))
+            if f is None:
+                return True
+            last, city, created = f
+            seen = last if last is not None else created
+            if seen is None or (ref - seen).days > self.STALE_DAYS:
+                return False
+            return not (driver_city and city and city != driver_city)
+        return keep
+
     def stale_warnings(self, valid: list, all_employees: list, driver_shift) -> list[Reason]:
         """П.8: пассажир раньше отмечался, а последние две недели — нет.
 
@@ -928,6 +977,8 @@ class SheetManager:
         # Запреты читаются лениво: сообщение из одних опечаток базу не трогает.
         blocked: Optional[set[str]] = None
         held: Optional[set[str]] = None
+        # Фильтр подсказок (п.21) — тоже лениво: база нужна только при опечатке.
+        suggest_keep = _UNSET
         from db.importer import name_key
 
         for raw in names:
@@ -964,7 +1015,10 @@ class SheetManager:
                     )
 
             if not emp:
-                options, elsewhere = suggest_names(raw, all_employees, driver_shift)
+                if suggest_keep is _UNSET:
+                    suggest_keep = self.suggestion_filter(driver_record.name)
+                options, elsewhere = suggest_names(raw, all_employees, driver_shift,
+                                                   keep=suggest_keep)
                 if options or elsewhere:
                     warnings.append(Reason(
                         "passenger_warning.not_found_suggest",

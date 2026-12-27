@@ -18,7 +18,7 @@ DRIVER = Driver(name="Aldar Rakshaev", tg_id=111, shift="Day")
 
 def mgr(driver=DRIVER, employees=(), *, drivers_by_name=None,
         own_counts=None, carpool=None, sheet_employees=None, blocked=(), held=None,
-        marks=None):
+        marks=None, facts=None):
     m = SheetManager.__new__(SheetManager)
     # Запрет админа: ключи имён (db.importer.name_key), как их отдаёт база.
     m.blocked_passenger_keys = lambda: set(blocked)
@@ -26,6 +26,9 @@ def mgr(driver=DRIVER, employees=(), *, drivers_by_name=None,
     m.held_passenger_keys = lambda tg: set((held or {}).get(tg, ()))
     # Отметки табеля: (последний день в базе, {ключ: последняя отметка}) или None.
     m.passenger_last_marks = lambda keys: marks
+    # Для «Похожих» (п.21): (последний день табеля, {ключ: (последняя отметка,
+    # город объекта, дата заведения)}) или None — база недоступна.
+    m.suggestion_facts = lambda: facts
     employees = list(employees)
     m.get_driver = lambda tg: driver
     m.get_all_employees = lambda: employees
@@ -459,3 +462,86 @@ def test_without_database_no_mark_warnings():
     _, _, warnings = mgr(employees=[_emp("Ivan Ivanov")], marks=None
                          ).validate_passengers(111, ["Ivan Ivanov"])
     assert not warnings
+
+
+# ─────────────── «Похожие» без призраков и чужих городов (п.21) ───────────────
+REF21 = _date(2026, 12, 20)
+OLD = _date(2026, 10, 7)
+DRIVER_HERE = {"aldar rakshaev": (REF21, "Brownsville", OLD)}
+
+
+def test_suggestion_skips_namesake_without_marks():
+    """12/14 Bakhtier Kalandarov ввёл «Alijon Kiyobekov» (его ещё не было в
+    базе), бот подсказал «Alijon Akhmedov» — без объекта и отметок. Водитель
+    согласился, и 8 дней сгорели на «призраке»."""
+    _, _, warnings = mgr(
+        employees=[_emp("Alijon Akhmedov")],
+        facts=(REF21, {**DRIVER_HERE, "akhmedov alijon": (None, None, OLD)}),
+    ).validate_passengers(111, ["Alijon Kiyobekov"])
+    assert codes(warnings) == ["passenger_warning.not_found"]
+
+
+def test_suggestion_skips_person_from_another_city():
+    """12/07 Vadzim Papko (Tesla) ввёл «Aidaraliev Timur» и получил в карточку
+    «Saifullin Timur» из Brownsville."""
+    _, _, warnings = mgr(
+        employees=[_emp("Saifullin Timur")],
+        facts=(REF21, {"aldar rakshaev": (REF21, "Austin", OLD),
+                       "saifullin timur": (REF21, "Brownsville", OLD)}),
+    ).validate_passengers(111, ["Aidaraliev Timur"])
+    assert codes(warnings) == ["passenger_warning.not_found"]
+
+
+def test_suggestion_keeps_active_person_from_the_same_city():
+    _, _, warnings = mgr(
+        employees=[_emp("Badma Matsakov")],
+        facts=(REF21, {**DRIVER_HERE,
+                       "badma matsakov": (_date(2026, 12, 18), "Brownsville", OLD)}),
+    ).validate_passengers(111, ["Badma Matsakoff"])
+    assert warnings[0].params["options"] == ["Badma Matsakov"]
+
+
+def test_suggestion_keeps_newcomer_not_yet_in_timesheets():
+    """Новичок этой недели: табель ещё не загружен, но в базе он заведён недавно."""
+    _, _, warnings = mgr(
+        employees=[_emp("Alijon Kiyobekov")],
+        facts=(REF21, {**DRIVER_HERE,
+                       "alijon kiyobekov": (None, "Brownsville", _date(2026, 12, 24))}),
+    ).validate_passengers(111, ["Alijon Kiyobekv"])
+    assert warnings[0].params["options"] == ["Alijon Kiyobekov"]
+
+
+def test_suggestion_keeps_person_not_yet_in_database():
+    """Внесён в Car Bot, синхронизация ещё не прошла — в базе нет, не судим."""
+    _, _, warnings = mgr(
+        employees=[_emp("Badma Matsakov")], facts=(REF21, dict(DRIVER_HERE)),
+    ).validate_passengers(111, ["Badma Matsakoff"])
+    assert warnings[0].params["options"] == ["Badma Matsakov"]
+
+
+def test_ghost_in_own_shift_does_not_hide_the_right_person():
+    """Свою смену подсказывает только призрак — значит, показываем нужного
+    человека из другой смены (кнопкой его не предлагаем, но имя видно)."""
+    _, _, warnings = mgr(
+        employees=[_emp("Alijon Akhmedov"), _emp("Alijon Kiyobekov", "Night")],
+        facts=(REF21, {**DRIVER_HERE, "akhmedov alijon": (None, None, OLD),
+                       "alijon kiyobekov": (REF21, "Brownsville", OLD)}),
+    ).validate_passengers(111, ["Alijon Kiyobekv"])
+    assert codes(warnings) == ["passenger_warning.not_found_suggest"]
+    assert warnings[0].params["options"] == []
+    assert "Alijon Kiyobekov" in warnings[0].params["suggestions"]
+    assert "Akhmedov" not in warnings[0].params["suggestions"]
+
+
+def test_unknown_driver_city_does_not_filter_by_city():
+    _, _, warnings = mgr(
+        employees=[_emp("Badma Matsakov")],
+        facts=(REF21, {"badma matsakov": (REF21, "Austin", OLD)}),
+    ).validate_passengers(111, ["Badma Matsakoff"])
+    assert warnings[0].params["options"] == ["Badma Matsakov"]
+
+
+def test_suggestions_unfiltered_without_database():
+    _, _, warnings = mgr(employees=[_emp("Alijon Akhmedov")], facts=None
+                         ).validate_passengers(111, ["Alijon Kiyobekov"])
+    assert warnings[0].params["options"] == ["Alijon Akhmedov"]

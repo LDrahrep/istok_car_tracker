@@ -205,3 +205,31 @@ def last_marks(keys: list[str]):
             return None
         cur.execute(LAST_MARKS_SQL, (list(keys),))
         return ref, {k: d for _, k, d in cur.fetchall()}
+
+
+SUGGESTION_FACTS_SQL = """
+SELECT p.name_key, max(pr.work_date), site_city(p.current_site_id), p.created_at::date
+FROM person p LEFT JOIN presence pr ON pr.person_id = p.id
+GROUP BY p.id
+"""
+
+
+def suggestion_facts():
+    """(последний день табеля, {name_key: (последняя отметка, город объекта,
+    дата заведения)}) или None — для подсказок «Похожие» (п.21).
+
+    Читаем всех сразу: запрос нужен, только когда водитель ошибся в имени,
+    а кандидатов в подсказку заранее не знаем. Свежесть, как и в п.8,
+    меряется от последнего загруженного дня табеля.
+    """
+    from .store import _connect, enabled as db_enabled
+
+    if not db_enabled():
+        return None
+    with _connect() as conn, conn.cursor() as cur:
+        cur.execute("SELECT max(work_date) FROM presence")
+        ref = cur.fetchone()[0]
+        if ref is None:
+            return None
+        cur.execute(SUGGESTION_FACTS_SQL)
+        return ref, {k: (last, city, created) for k, last, city, created in cur.fetchall()}
