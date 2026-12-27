@@ -880,9 +880,24 @@ class BotHandlers:
                 for o in (r.params.get("options") or [])]
 
     async def _report_refusals(self, context, update, names, reasons) -> None:
-        """Отказы — в админ-чат. Раньше мы узнавали о них из жалоб водителей."""
-        lines = [t(r.code, lang="ru", **r.params) for r in reasons
-                 if r.code not in ("validate.nobody_added",)]
+        """Отказы — в админ-чат и в audit_log (п.16).
+
+        Раньше мы узнавали о них из жалоб водителей, а потом — только листая
+        админ-чат: когда человека вносят в список, по журналу видно, каким
+        водителям он был нужен.
+        """
+        reasons = [r for r in reasons if r.code not in ("validate.nobody_added",)]
+        lines = [t(r.code, lang="ru", **r.params) for r in reasons]
+        if reasons:
+            from db import mirror
+
+            tg_id = update.effective_user.id
+            try:
+                driver = self.sheets.get_driver(tg_id)
+            except Exception:  # noqa: BLE001 — имя для журнала, не для ответа
+                logger.exception("refusal trace: не прочитал водителя %s", tg_id)
+                driver = None
+            mirror.log_refusal(tg_id, driver.name if driver else "", names, reasons)
         if lines:
             await self.log_admin(
                 context, "Passengers refused",

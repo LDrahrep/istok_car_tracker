@@ -161,3 +161,56 @@ def test_log_card_write_never_raises(monkeypatch):
     monkeypatch.setattr(store, "enabled", lambda: True)
     monkeypatch.setattr(store, "_connect", boom)
     assert mirror.log_card_write(1, "X", [], ["Ivan Ivanov"]) is False
+
+
+# ─────────────────── отказы при добавлении пассажиров (п.16) ───────────────────
+# 12/13 после внесения 36 новых Brownsville нельзя было найти, кому из водителей
+# написать «теперь можно добавить»: отказы уходили только в админ-чат Telegram.
+
+def _reasons():
+    from models import Reason
+    return [Reason("passenger_warning.not_found", {"name": "Brenda Neary"}),
+            Reason("passenger_warning.not_found_suggest",
+                   {"name": "Alijon Kiyobekov", "suggestions": "Alijon Akhmedov",
+                    "options": ["Alijon Akhmedov"]})]
+
+
+def test_log_refusal_records_driver_input_and_reasons(monkeypatch):
+    log, json = _fake_db(monkeypatch)
+    assert mirror.log_refusal(7245013987, "Bakhtier Kalandarov",
+                              ["Brenda Neary", "Alijon Kiyobekov"], _reasons()) is True
+    sql, params = log[0]
+    assert sql.startswith("INSERT INTO audit_log") and "'passengers_refused'" in sql
+    actor, subject, details = params
+    assert (actor, subject) == ("bot", "Bakhtier Kalandarov")
+    d = json.loads(details)
+    assert d["telegram_id"] == 7245013987
+    assert d["input"] == ["Brenda Neary", "Alijon Kiyobekov"]
+    assert d["reasons"] == [
+        {"code": "passenger_warning.not_found", "params": {"name": "Brenda Neary"}},
+        {"code": "passenger_warning.not_found_suggest",
+         "params": {"name": "Alijon Kiyobekov", "suggestions": "Alijon Akhmedov",
+                    "options": ["Alijon Akhmedov"]}}]
+    assert log[-1] == ("commit", None)
+
+
+def test_log_refusal_without_driver_name_keeps_telegram_id(monkeypatch):
+    log, _ = _fake_db(monkeypatch)
+    assert mirror.log_refusal(42, "", ["Brenda Neary"], _reasons()[:1]) is True
+    assert log[0][1][1] == "42"
+
+
+def test_log_refusal_skips_when_nothing_was_refused(monkeypatch):
+    log, _ = _fake_db(monkeypatch)
+    assert mirror.log_refusal(42, "X", ["Ivan Ivanov"], []) is False
+    assert log == []
+
+
+def test_log_refusal_never_raises(monkeypatch):
+    from db import store
+
+    def boom():
+        raise RuntimeError("db down")
+    monkeypatch.setattr(store, "enabled", lambda: True)
+    monkeypatch.setattr(store, "_connect", boom)
+    assert mirror.log_refusal(42, "X", ["Brenda Neary"], _reasons()[:1]) is False

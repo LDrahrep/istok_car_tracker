@@ -183,6 +183,45 @@ def log_card_write(tg_id: int, driver_name: str, before: Iterable[str],
         return False
 
 
+# ─────────────────── отказы при добавлении пассажиров (п.16) ───────────────────
+# Отказ уходил только в админ-чат Telegram. 12/13 после внесения 36 новых
+# Brownsville (Car Bot 2125–2160) нельзя было найти, кому из водителей написать
+# «теперь можно добавить». В audit_log их находит один запрос по details->'input'.
+
+REFUSAL_AUDIT = """
+INSERT INTO audit_log (actor, action, subject, details)
+VALUES (%s, 'passengers_refused', %s, %s::jsonb)
+"""
+
+
+def log_refusal(tg_id: int, driver_name: str, names: Iterable[str],
+                reasons: Iterable, *, actor: str = "bot") -> bool:
+    """Записать отказ в audit_log: ввод водителя и коды причин с подстановками.
+
+    Ошибки проглатываются — след не должен мешать ответу водителю.
+    """
+    from . import store
+
+    reasons = [{"code": r.code, "params": dict(r.params)} for r in reasons or []]
+    if not reasons:
+        return False
+    try:
+        if not store.enabled():
+            return False
+        with store._connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute(REFUSAL_AUDIT, (
+                    actor, (driver_name or "").strip() or str(tg_id),
+                    json.dumps({"telegram_id": tg_id, "input": list(names or []),
+                                "reasons": reasons}, ensure_ascii=False),
+                ))
+            conn.commit()
+        return True
+    except Exception as exc:  # noqa: BLE001
+        logger.error("refusal trace: %s — %s", driver_name or tg_id, exc)
+        return False
+
+
 def diff_states(sheet: dict[int, list[str]],
                 db: dict[int, list[str]]) -> dict[str, list]:
     """Сравнить состав карпулов в таблице и в базе.
