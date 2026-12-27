@@ -685,3 +685,33 @@ def test_six_seats_fit_seventh_is_reported():
         {**KEYS, **many}, TGIDS)
     assert [r.seat for r in rows] == [1, 2, 3, 4, 5, 6]
     assert len(bad["taken"]) == 1
+
+
+def test_slashed_dates_are_read_as_written():
+    """Регрессия: «12/1/2026-12/7/2026» читался как 1/21–1/27.
+
+    Слэши выбрасывались, оставалось «1212026-1272026», а это одинаково
+    разбирается как 12/1–12/7 и 1/21–1/27 — оба варианта дают ровно шесть
+    дней, и побеждал первый (M + DD). Со слэшами формат однозначен.
+    """
+    dates = week_dates_from_name("12/1/2026-12/7/2026 BROWNSVILLE")
+    assert dates[0] == date(2026, 12, 1)
+    assert dates[-1] == date(2026, 12, 7)
+
+
+def test_slashed_week_across_new_year():
+    dates = week_dates_from_name("12/28/2026-1/3/2027 BROWNSVILLE")
+    assert dates[0] == date(2026, 12, 28)
+    assert dates[-1] == date(2027, 1, 3)
+
+
+def test_ambiguous_digits_prefer_date_nearest_today():
+    """Только цифры: «1012026-1072026» — это 10/1–10/7 или 1/1–1/7.
+
+    Табель импортируют через дни или недели после смены, поэтому из
+    равноправных разборов берётся ближайший к сегодняшнему дню.
+    """
+    dates = week_dates_from_name("1012026-1072026 TULANE", today=date(2026, 10, 12))
+    assert dates[0] == date(2026, 10, 1)
+    dates = week_dates_from_name("1012026-1072026 TULANE", today=date(2026, 1, 12))
+    assert dates[0] == date(2026, 1, 1)

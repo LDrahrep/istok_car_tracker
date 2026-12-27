@@ -46,6 +46,10 @@ SITE_SUFFIX_RE = _site_re(SITE_ALIASES, anchored=True)
 # («09142026-09202026», «8/17/2026-8/23/2026»), поэтому ловим весь кусок
 # целиком и разбираем его цифрами, а не группами регекспа — см. _split_range.
 WEEK_RANGE_RE = re.compile(r"\d[\d/.\-]{7,24}\d")
+# Тот же диапазон с разделителями: «12/1/2026-12/7/2026». Разделители
+# снимают неоднозначность «1212026» (12/1 или 1/21), поэтому читаем как есть.
+SLASHED_RANGE_RE = re.compile(
+    r"(\d{1,2})[/.](\d{1,2})[/.](\d{4})\s*-\s*\d{1,2}[/.]\d{1,2}[/.]\d{4}")
 
 # Листы, которые заканчиваются на название объекта, но табелями не являются.
 NOT_TIMESHEETS = {"drivers", "drivers_passengers", "employees",
@@ -169,29 +173,44 @@ def _split_range(digits: str) -> list[tuple[str, str]]:
     return [(digits[:c], digits[c:]) for c in cuts]
 
 
-def week_dates_from_name(sheet_name: str) -> Optional[list[date]]:
-    """Семь дат из имени листа вида 09142026-09202026.
+def week_dates_from_name(sheet_name: str, today: Optional[date] = None) -> Optional[list[date]]:
+    """Семь дат из имени листа вида 09142026-09202026 или 12/1/2026-12/7/2026.
 
     Имя приоритетнее строки 1: шапки часто копируют с чужой недели, и тогда
     даты в них врут. Конечная дата диапазона используется как проверка —
     если она ровно на шесть дней позже начальной, разбор почти наверняка
     верный; это снимает часть неоднозначности формата.
+
+    Со слэшами (точками) даты читаются как записаны. Из одних цифр бывает
+    несколько равноправных разборов («1012026» — 10/1 или 1/1); тогда берётся
+    ближайший к `today`: табель импортируют вскоре после недели.
     """
-    m = WEEK_RANGE_RE.search(str(sheet_name or ""))
+    name = str(sheet_name or "")
+    m = SLASHED_RANGE_RE.search(name)
+    if m:
+        start = _valid((int(m.group(3)), int(m.group(1)), int(m.group(2))))
+        if start:
+            return [start + timedelta(days=i) for i in range(7)]
+    m = WEEK_RANGE_RE.search(name)
     if not m:
         return None
     digits = re.sub(r"\D", "", m.group(0))
 
+    matched: list[date] = []
     fallback: Optional[date] = None
     for start_tok, end_tok in _split_range(digits):
         starts = [d for d in map(_valid, _month_day_candidates(start_tok)) if d]
         ends = [d for d in map(_valid, _month_day_candidates(end_tok)) if d]
         for start in starts:
-            if any((end - start).days == 6 for end in ends):
-                return [start + timedelta(days=i) for i in range(7)]
+            if any((end - start).days == 6 for end in ends) and start not in matched:
+                matched.append(start)
         if fallback is None and starts:
             fallback = starts[0]
 
+    if matched:
+        ref = today or date.today()
+        best = min(matched, key=lambda d: abs((d - ref).days))
+        return [best + timedelta(days=i) for i in range(7)]
     if fallback is None:
         return None
     return [fallback + timedelta(days=i) for i in range(7)]
