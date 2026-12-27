@@ -118,7 +118,7 @@ STRINGS = {
     # Passenger-specific warnings
     "passenger_warning.not_found": f"• {{name}}: bu ism xodimlar roʻyxatida yoʻq.\n  Nima qilish kerak:\n  1. Ism tabelda qanday yozilganini tekshiring, \"👥 Yoʻlovchi qoʻshish\" tugmasini bosing va xuddi shunday, ingliz tilida yozing.\n  2. Agar bugun bu kishining birinchi ish kuni boʻlsa, u hali roʻyxatga kiritilmagan boʻlishi mumkin. Keyinroq urinib koʻring.\n  3. Baribir boʻlmasa — {_ADMIN}-ga yozing.",
     "passenger_warning.not_found_suggest": "• {name}: bu ism roʻyxatda yoʻq. Oʻxshashlari: {suggestions}",
-    "passenger_warning.wrong_shift": f"• {{name}}: boshqa smenada ishlaydi (sizniki {{driver_shift}}, uniki {{passenger_shift}}).\n  Agar aslida bir smenada boʻlsangiz — {_ADMIN}-ga yozing, tuzatamiz.",
+    "passenger_warning.wrong_shift": f"• {{name}}: boshqa smenada ishlaydi (sizniki {{driver_shift}}, uniki {{passenger_shift}}).\n  Agar aslida bir smenada boʻlsangiz — {_ADMIN}-ga yozing, tuzatamiz. Uning oʻrniga boshqa familiyadosh odamni yozmang: boshqa odam bilan qatnovlar hisoblanmaydi.",
     "passenger_warning.already_with_driver": "• {name}: allaqachon haydovchi {driver}ning roʻyxatida.",
     "passenger_warning.self": "• Oʻzingizni yozish shart emas — siz mashinada haydovchisiz.",
     "passengers.pick_suggestion": '👇 Nima qilish kerak:\n1. Quyida toʻgʻri ismni bosing — darhol qoʻshaman.\n2. Yoʻq boʻlsa — ismni tabeldagidek qayta yozing.\n3. Fikringiz oʻzgargan boʻlsa — "↩️ Orqaga / Bekor qilish" tugmasini bosing.',

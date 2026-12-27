@@ -111,7 +111,7 @@ STRINGS = {
     # Passenger-specific warnings
     "passenger_warning.not_found": f"• {{name}}: this name isn't on the employee list.\n  What to do:\n  1. Check how the name is written on the timesheet, tap \"👥 Add passengers\" and type it the same way, in English.\n  2. If today is the person's first day at work, they may not be on the list yet. Try again later.\n  3. If that doesn't work, message {_ADMIN}.",
     "passenger_warning.not_found_suggest": "• {name}: this name isn't on the list. Similar names: {suggestions}",
-    "passenger_warning.wrong_shift": f"• {{name}}: works a different shift (yours {{driver_shift}}, theirs {{passenger_shift}}).\n  If you're actually on the same shift, message {_ADMIN} and we'll fix it.",
+    "passenger_warning.wrong_shift": f"• {{name}}: works a different shift (yours {{driver_shift}}, theirs {{passenger_shift}}).\n  If you're actually on the same shift, message {_ADMIN} and we'll fix it. Don't add someone else with the same surname instead: rides with a different person won't count.",
     "passenger_warning.already_with_driver": "• {name}: already assigned to driver {driver}.",
     "passenger_warning.self": "• No need to list yourself — you're already in the car as the driver.",
     "passengers.pick_suggestion": "👇 What to do:\n1. Tap the right name below — I'll add it right away.\n2. If it's not there, type the name again, as on the timesheet.\n3. If you changed your mind, tap \"↩️ Back / Cancel\".",

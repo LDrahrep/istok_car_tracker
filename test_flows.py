@@ -986,3 +986,19 @@ def test_leave_start_without_telegram_match_asks_name(state):
 
     assert nxt == H.ST_LEAVE_NAME
     assert replies[-1][0] == t("leave.ask_name", tg_id=PASSENGER_ID)
+
+
+# ───────────── отказ по смене: не брать однофамильца (п.17) ─────────────
+# 12/16 Abdusalomi Jumazoda получил отказ «другая смена» на своих настоящих
+# пассажиров и через минуту вписал ночных однофамильцев (Khalim Ibragimov,
+# Manuchekhr Nuraliev) — дни ушли бы чужим людям.
+SAME_SURNAME = {"ru": "однофамил", "en": "same surname", "es": "mismo apellido",
+                "uz": "familiyadosh", "tg": "ҳамфамилия"}
+
+
+@pytest.mark.parametrize("lang", sorted(LOCALES))
+def test_wrong_shift_refusal_warns_against_a_namesake(lang):
+    text = t("passenger_warning.wrong_shift", lang=lang, name="Emomali Nuraliev",
+             driver_shift="Night", passenger_shift="Day")
+    assert SAME_SURNAME[lang] in text.lower(), text
+    assert "@ldrahrep" in text and "Emomali Nuraliev" in text and "{" not in text

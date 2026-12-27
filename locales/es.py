@@ -118,7 +118,7 @@ STRINGS = {
     # Passenger-specific warnings
     "passenger_warning.not_found": f"• {{name}}: este nombre no está en la lista de empleados.\n  Qué hacer:\n  1. Revisa cómo está escrito en la hoja de asistencia, toca \"👥 Agregar pasajeros\" y escríbelo igual, en inglés.\n  2. Si la persona empezó hoy, puede que aún no esté en la lista. Inténtalo más tarde.\n  3. Si sigue sin funcionar, escribe a {_ADMIN}.",
     "passenger_warning.not_found_suggest": "• {name}: este nombre no está en la lista. Parecidos: {suggestions}",
-    "passenger_warning.wrong_shift": f"• {{name}}: trabaja en otro turno (el tuyo: {{driver_shift}}, el suyo: {{passenger_shift}}).\n  Si en realidad están en el mismo turno, escribe a {_ADMIN} y lo corregimos.",
+    "passenger_warning.wrong_shift": f"• {{name}}: trabaja en otro turno (el tuyo: {{driver_shift}}, el suyo: {{passenger_shift}}).\n  Si en realidad están en el mismo turno, escribe a {_ADMIN} y lo corregimos. No agregues en su lugar a otra persona con el mismo apellido: los viajes con otra persona no cuentan.",
     "passenger_warning.already_with_driver": "• {name}: ya va en el auto de {driver}.",
     "passenger_warning.self": "• No hace falta que te incluyas: ya vas en el auto como conductor.",
     "passengers.pick_suggestion": '👇 Qué hacer:\n1. Toca el nombre correcto abajo: lo agrego enseguida.\n2. Si no está, escribe el nombre de nuevo, como en la hoja de asistencia.\n3. Si cambiaste de idea, toca "↩️ Atrás / Cancelar".',
