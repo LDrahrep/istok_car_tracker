@@ -50,6 +50,9 @@ class FakeDB:
     def __init__(self):
         self.tables = {"site": {}, "person": {}, "presence": {}, "carpool": {}}
         self.log: list[tuple[str, str, object]] = []
+        # Задаются именами: id людей известны только после upsert импорта.
+        self.exclude_names: list[tuple] = []   # (дата, ключ пассажира, ключ водителя)
+        self.manual_rows: list[tuple] = []     # (дата, ключ водителя, id пассажира, место)
 
     def person_ids(self) -> dict:
         """name_key → id, в том же порядке, в каком их отдаёт фейковый SELECT."""
@@ -125,6 +128,14 @@ class FakeCursor:
             for k in [k for k, r in self.db.tables["carpool"].items()
                       if r[-1] == "snapshot"]:
                 del self.db.tables["carpool"][k]
+            ids = self.db.person_ids()
+            for d, drv, pid, seat in self.db.manual_rows:
+                self.db.tables["carpool"][(d, pid)] = (d, ids[drv], pid, seat, "bot")
+        elif s.startswith("SELECT ride_date, driver_id, passenger_id, seat FROM carpool"):
+            self._all = [r[:4] for r in self.db.tables["carpool"].values()]
+        elif s.startswith("SELECT ride_date, passenger_id, driver_id FROM carpool_exclusion"):
+            ids = self.db.person_ids()
+            self._all = [(d, ids[p], ids[drv]) for d, p, drv in self.db.exclude_names]
         elif s.startswith("UPDATE person p SET full_name"):
             # Переименование по telegram_id. На фейке результат не моделируем —
             # SQL проверен на живой базе; здесь важен только факт и порядок.
@@ -212,8 +223,8 @@ class FakeSheets:
                 SimpleNamespace(name="Badma Matsakov", shift="Meltech Night")]
 
 
-def run(only=None):
-    db = FakeDB()
+def run(only=None, db=None):
+    db = db or FakeDB()
     sheets = FakeSheets()
     roster._connect = lambda: FakeConn(db)
     roster.enabled = lambda: True
@@ -507,3 +518,26 @@ def test_merge_people_queries_get_all_their_parameters():
     roster._connect = lambda: _MergeConn()
     info = roster.merge_people("Erdni Adianov", "Erdni Adyanov")
     assert info["ok"] is True
+
+
+# ──────────── снятые админом поездки и занятые места (пп. 18–19) ────────────
+
+def test_import_skips_rides_the_admin_removed():
+    """п.18: снятая строка snapshot не возвращается следующим импортом."""
+    from db.importer import name_key
+    db = FakeDB()
+    db.exclude_names = [(date(2026, 10, 1), name_key("Badma Matsakov"), name_key("Aldar Rakshaev"))]
+    info, db, _ = run(db=db)
+    assert not [r for r in db.tables["carpool"].values() if r[-1] == "snapshot"]
+    assert info["carpool_excluded"] == 1
+
+
+def test_import_reseats_instead_of_dropping_on_taken_seat():
+    """п.19: место 1 занято строкой бота — связь из снимка садится на место 2."""
+    from db.importer import name_key
+    db = FakeDB()
+    db.manual_rows = [(date(2026, 10, 1), name_key("Aldar Rakshaev"), 777, 1)]
+    info, db, _ = run(db=db)
+    snap = [r for r in db.tables["carpool"].values() if r[-1] == "snapshot"]
+    assert [r[3] for r in snap] == [2]
+    assert len(info["carpool_reseated"]) == 1

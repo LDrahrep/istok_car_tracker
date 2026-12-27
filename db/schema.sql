@@ -399,3 +399,18 @@ CREATE TABLE IF NOT EXISTS unlink_hold (
     held_at     timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (driver_tg, name_key)
 );
+
+-- Поездки, которые админ снял, а пересборка из снимков не должна вернуть
+-- (п.18 недочётов, 12/27). Импорт табеля удаляет все строки snapshot и
+-- собирает их заново из карточек — удалённая вручную строка возвращалась.
+-- Исключение действует на тройку (дата, пассажир, водитель): у другого
+-- водителя в тот же день пассажир засчитывается как обычно.
+CREATE TABLE IF NOT EXISTS carpool_exclusion (
+    ride_date    date        NOT NULL,
+    passenger_id bigint      NOT NULL REFERENCES person(id) ON DELETE CASCADE,
+    driver_id    bigint      NOT NULL REFERENCES person(id) ON DELETE CASCADE,
+    excluded_by  text        NOT NULL DEFAULT '',
+    reason       text        NOT NULL DEFAULT '',
+    excluded_at  timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (ride_date, passenger_id, driver_id)
+);
