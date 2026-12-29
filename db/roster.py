@@ -578,6 +578,8 @@ def rename_site(old_id: str, new_id: str, new_name: Optional[str] = None) -> dic
             if new_name:
                 cur.execute("UPDATE site SET name = %s WHERE id = %s", (new_name, new_id))
 
+            # Отели объекта переезжают вместе с ним: иначе ссылка не даст удалить старый.
+            cur.execute("UPDATE hotel SET site_id = %s WHERE site_id = %s", (new_id, old_id))
             cur.execute("DELETE FROM site WHERE id = %s", (old_id,))
             cur.execute(
                 "INSERT INTO audit_log (actor, action, subject, details)"

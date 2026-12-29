@@ -899,11 +899,14 @@ class BotHandlers(HotelMixin):
 
             tg_id = update.effective_user.id
             try:
-                driver = self.sheets.get_driver(tg_id)
+                driver = await asyncio.to_thread(self.sheets.get_driver, tg_id)
             except Exception:  # noqa: BLE001 — имя для журнала, не для ответа
                 logger.exception("refusal trace: не прочитал водителя %s", tg_id)
                 driver = None
-            mirror.log_refusal(tg_id, driver.name if driver else "", names, reasons)
+            # Запись в базу — не в цикле событий: зависшая база не должна
+            # держать ответы всем остальным (ревью 12/29).
+            await asyncio.to_thread(mirror.log_refusal, tg_id,
+                                    driver.name if driver else "", names, reasons)
         if lines:
             await self.log_admin(
                 context, "Passengers refused",
@@ -1086,6 +1089,10 @@ class BotHandlers(HotelMixin):
                  "request": "Passengers updated 🙋 по запросу"}.get(source, "Passengers updated")
         await self.log_admin(context, title, admin_text, update)
         added = [n for n in new_names if n in merged and normalize_text(n) not in existing_norm]
+        try:
+            await self._hotel_after_add(context, update, tg_id, driver.name, added, source)
+        except Exception:  # noqa: BLE001 — пассажиры уже записаны
+            logger.exception("отели: разбор добавления не удался")
         return next_state, added, driver.name
 
     async def _send_threshold_notice(self, update, tg_id: int, name: str,
@@ -1738,6 +1745,9 @@ class BotHandlers(HotelMixin):
                                hotel_button: bool = False):
         tg_id = update.effective_user.id
         rows = [[button("btn.by_city", tg_id), button("btn.by_state", tg_id)]]
+        # «🏨 По отелю» принимаем, только если сами её показали: иначе
+        # набранный текст кнопки открыл бы опознание и тем, кого уже знаем.
+        context.user_data["hs_offer"] = hotel_button
         if hotel_button:
             rows.append([button("btn.by_hotel", tg_id)])
         kb = ReplyKeyboardMarkup(
@@ -1759,7 +1769,7 @@ class BotHandlers(HotelMixin):
                 w in low for w in ("штат", "state", "estado", "shtat")):
             context.user_data["search_mode"] = "state"
             await self._reply(update, t("search.ask_state", tg_id=tg_id))
-        elif is_button(txt, "btn.by_hotel"):
+        elif is_button(txt, "btn.by_hotel") and context.user_data.pop("hs_offer", False):
             # Чтобы показать отель, нужно знать, кто это: имя, потом объект.
             await self._reply(update, t("search.ask_name", tg_id=tg_id))
             return ST_SEARCH_NAME
@@ -1796,7 +1806,10 @@ class BotHandlers(HotelMixin):
 
         second = []
         if d.car:
-            second.append(f"🚗 {d.car}")
+            # Поле машины заполняют руками; длинное (60+ символов) не должно
+            # раздувать выдачу сверх лимита Telegram.
+            car = str(d.car).strip()
+            second.append(f"🚗 {car[:60] + '…' if len(car) > 60 else car}")
         if taken is not None:
             free = max(0, MAX_PASSENGERS - taken)
             second.append(
@@ -3119,6 +3132,8 @@ class BotHandlers(HotelMixin):
             except Exception:
                 logger.exception("leave_carpool_start: поиск по имени из Telegram")
                 found = None
+            if found and await self._linked_elsewhere(emp.name, uid):
+                found = None      # подпись совпала с чужим привязанным — не угадываем
             if found:
                 driver_tgid, driver_name = found
                 context.user_data.update(leave_name=emp.name, leave_driver_tgid=driver_tgid,
@@ -3144,6 +3159,13 @@ class BotHandlers(HotelMixin):
             await self._reply(update, t("leave.not_employee", tg_id=uid),
                               reply_markup=self.kb_main(uid))
             return ST_LEAVE_NAME
+
+        if await self._linked_elsewhere(emp.name, uid):
+            # Человек проверен отелем и привязан к своему аккаунту: снять его
+            # из машины с чужого аккаунта нельзя (ревью 12/29).
+            await self._reply(update, t("leave.linked_elsewhere", tg_id=uid),
+                              reply_markup=self.kb_main(uid))
+            return ConversationHandler.END
 
         found = await asyncio.to_thread(self.sheets.find_driver_for_passenger, emp.name)
         if not found:

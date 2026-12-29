@@ -597,7 +597,7 @@ CREATE TABLE IF NOT EXISTS tg_link_attempt (
     typed       text        NOT NULL DEFAULT '',
     result      text        NOT NULL
                             CHECK (result IN ('confirmed', 'wrong_hotel', 'not_me',
-                                              'not_found', 'conflict', 'limit')),
+                                              'not_found', 'conflict', 'limit', 'shown')),
     created_at  timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS tg_link_attempt_tg_idx ON tg_link_attempt (telegram_id, created_at);

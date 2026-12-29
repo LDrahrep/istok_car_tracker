@@ -13,7 +13,12 @@
 через PicklePersistence), данные — в db/hotels.py. Любой сбой базы молча
 возвращает человека в старый поиск: отели — подсказка, а не обязательный путь.
 
-Номер комнаты никому не показываем. Остров и материк — разные районы.
+Номер комнаты никому не показываем, названия чужих отелей — тоже (по ним
+проходят проверку личности). Остров и материк — разные районы.
+
+Защита от «призраков» (ревью 12/29) привязана к данным, а не к экрану: кого
+бот показал водителю в списке, тот и вписанный руками считается добавлением
+из отеля — лимит недели, пометка 🏨 админу, «🙅 Я с ним не езжу» пассажиру.
 """
 from __future__ import annotations
 
@@ -21,10 +26,11 @@ import asyncio
 import logging
 import os
 import time
-from datetime import date
+from datetime import date, datetime, timezone
 from typing import Optional
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, ReplyKeyboardMarkup
+from telegram.error import BadRequest
 from telegram.ext import ConversationHandler
 
 from i18n import button, is_button, t
@@ -39,6 +45,8 @@ PAGE = 8            # галочек на страницу: дальше соо�
 MAX_CARDS = 12      # карточек водителей в выдаче пассажиру
 TAKEN_SHOWN = 10    # «уже ездят с другими» — дальше только число
 _READY_TTL = 300    # как часто перепроверять, загружены ли отели
+_STATE_TTL = 2 * 3600  # список галочек и опознание старше — устарели
+_TG_LIMIT = 4000    # Telegram режет сообщения на 4096
 
 
 def _today() -> date:
@@ -49,6 +57,23 @@ def _today() -> date:
 
 def _ib(text: str, data: str) -> InlineKeyboardButton:
     return InlineKeyboardButton(text, callback_data=data)
+
+
+def _fresh(state: Optional[dict]) -> bool:
+    return bool(state) and time.time() - state.get("at", 0) < _STATE_TTL
+
+
+async def _safe_edit(q, text: Optional[str] = None, markup=None) -> None:
+    """Правка сообщения с кнопкой. «Message is not modified» (двойное нажатие,
+    та же страница) — не ошибка: Telegram отвечает так на правку без изменений."""
+    try:
+        if text is None:
+            await q.edit_message_reply_markup(reply_markup=markup)
+        else:
+            await q.edit_message_text(text, reply_markup=markup)
+    except BadRequest as e:
+        if "not modified" not in str(e).lower():
+            raise
 
 
 class HotelMixin:
@@ -89,11 +114,27 @@ class HotelMixin:
 
     async def _hotel_note_site(self, context, update, name: str, in_db: Optional[str],
                                said: str) -> None:
-        """Объект в базе не совпал с отелем или с ответом — админу, раз в сутки."""
+        """Объект в базе не совпал с проверенным отелем — админу, раз в сутки.
+        Зовётся только для опознанных: слова анонима фактом не считаем."""
         if in_db == said or not self._throttle(context, f"hsite:{name}", 24 * 3600):
             return
         await self.log_admin(context, "🏨 Объект не совпал",
-                             f"{name}: в базе {in_db or '—'}, по отелю/ответу {said}", update)
+                             f"{name}: в базе {in_db or '—'}, живёт в отеле {said}", update)
+
+    async def _linked_elsewhere(self, name: str, uid: int) -> bool:
+        """Имя привязано к другому аккаунту — открепить его отсюда нельзя
+        (поток «🚶»: раньше любого можно было открепить, назвав его имя)."""
+        if not await self._hotels_ready():
+            return False
+        from db import hotels as HD
+
+        try:
+            person = await self._hdb(HD.person_by_name, name)
+            owner = await self._hdb(HD.link_owner, person.person_id) if person else None
+        except Exception:  # noqa: BLE001
+            logger.warning("отели: проверка привязки не удалась", exc_info=True)
+            return False
+        return owner is not None and owner != uid
 
     # ─────────────────────────── водитель: выбрать из отеля ───────────────────────────
 
@@ -115,7 +156,8 @@ class HotelMixin:
             return None
         return InlineKeyboardMarkup([[_ib(t("btn.hotel_pick", tg_id=tg_id), "hp:open")]])
 
-    async def _hp_load(self, update, context, area: bool) -> None:
+    async def _hp_load(self, update, context, area: bool) -> bool:
+        """Собрать список заново. False — показывать нечего, человеку уже ответили."""
         q = update.callback_query
         tg = q.from_user.id
         from db import hotels as HD
@@ -127,7 +169,7 @@ class HotelMixin:
                 if me and me.via == "driver" else None)
         if not (me and driver and stay):
             await self._reply(update, t("hotel.only_drivers", tg_id=tg))
-            return
+            return False
 
         dp = await asyncio.to_thread(self.sheets.get_driver_passengers, tg)
         have = list(dp.passengers) if dp else []
@@ -135,24 +177,24 @@ class HotelMixin:
         left = HD.HOTEL_ADDS_PER_WEEK - await self._hdb(HD.hotel_adds_used, tg)
         if free <= 0:
             await self._reply(update, t("hotel.car_full", tg_id=tg, max=MAX_PASSENGERS))
-            return
+            return False
         if left <= 0:
             await self._reply(update, t("hotel.limit_reached", tg_id=tg,
                                         limit=HD.HOTEL_ADDS_PER_WEEK))
-            return
+            return False
 
         cands = await self._hdb(HD.driver_candidates, me.person_id, tg, day, area=area)
         # Водителей в пассажиры не предлагаем; уже вписанных — тоже.
         drivers = await asyncio.to_thread(self.sheets.all_active_drivers)
         skip = {normalize_sorted(d.name) for d in drivers} | {normalize_sorted(n) for n in have}
         cands = [c for c in cands if normalize_sorted(c.full_name) not in skip]
+        await self._hdb(HD.log_list_shown, tg, [c.full_name for c in cands])
 
         old = context.user_data.get("hp") or {}
+        free_c = [c for c in cands if not c.taken_by]
         context.user_data["hp"] = {
-            "names": [c.full_name for c in cands if not c.taken_by],
-            "flags": ["🛏" if c.roommate else "🆕" if c.new else ""
-                      for c in cands if not c.taken_by],
-            "hotels": [c.hotel_name for c in cands if not c.taken_by],
+            "names": [c.full_name for c in free_c],
+            "flags": ["🛏" if c.roommate else "🆕" if c.new else "" for c in free_c],
             "taken": [[c.full_name, c.taken_by] for c in cands if c.taken_by],
             "chosen": list(old.get("chosen", [])) if old.get("driver") == tg else [],
             "page": 0,
@@ -161,10 +203,15 @@ class HotelMixin:
             "hotel": stay.hotel_name,
             "shift": me.shift,
             "driver": tg,
+            # Номер версии в каждой кнопке: галочка из старого сообщения не
+            # отметит того, кто теперь стоит на этом месте в новом списке.
+            "ver": (old.get("ver", 0) + 1) % 1000,
+            "at": time.time(),
         }
+        return True
 
     def _hp_view(self, tg: int, st: dict):
-        names, chosen = st["names"], st["chosen"]
+        names, chosen, v = st["names"], st["chosen"], st["ver"]
         left = st["cap"] - len(chosen)
         head = t("hotel.area_header" if st["area"] else "hotel.pick_header", tg_id=tg,
                  hotel=st["hotel"], shift=self._person_shift_label(st["shift"], tg), cap=left)
@@ -187,21 +234,19 @@ class HotelMixin:
             label = ("☑️ " if names[i] in chosen else "⬜️ ") + names[i]
             if st["flags"][i]:
                 label += " " + st["flags"][i]
-            if st["area"]:
-                label += " · " + st["hotels"][i]
-            rows.append([_ib(label, f"hp:t:{i}")])
+            rows.append([_ib(label, f"hp:t:{v}:{i}")])
         nav = []
         if st["page"] > 0:
-            nav.append(_ib("◀️", f"hp:pg:{st['page'] - 1}"))
+            nav.append(_ib("◀️", f"hp:pg:{v}:{st['page'] - 1}"))
         if start + PAGE < len(names):
-            nav.append(_ib("▶️", f"hp:pg:{st['page'] + 1}"))
+            nav.append(_ib("▶️", f"hp:pg:{v}:{st['page'] + 1}"))
         if nav:
             rows.append(nav)
         rows.append([_ib(t("btn.hotel_own", tg_id=tg), "hp:hotel") if st["area"]
                      else _ib(t("btn.hotel_area", tg_id=tg), "hp:area")])
         rows.append([_ib(t("btn.hotel_done", tg_id=tg, n=len(chosen)), "hp:done"),
                      _ib(t("btn.hotel_cancel", tg_id=tg), "hp:x")])
-        return "\n\n".join(parts), InlineKeyboardMarkup(rows)
+        return "\n\n".join(parts)[:_TG_LIMIT], InlineKeyboardMarkup(rows)
 
     async def _hp_show(self, update, context, *, new_message: bool = False) -> None:
         q = update.callback_query
@@ -212,7 +257,7 @@ class HotelMixin:
         if new_message:
             await self._reply(update, text, reply_markup=markup)
         else:
-            await q.edit_message_text(text, reply_markup=markup)
+            await _safe_edit(q, text, markup)
 
     async def _hp_callback(self, update, context, parts: list[str]) -> None:
         q = update.callback_query
@@ -225,30 +270,35 @@ class HotelMixin:
             # Кнопку под приглашением убираем: список приходит отдельным
             # сообщением, а вписать имена руками по-прежнему можно.
             try:
-                await q.edit_message_reply_markup(reply_markup=None)
+                await _safe_edit(q, None, None)
             except Exception:  # noqa: BLE001
                 pass
             context.user_data.pop("hp", None)
-            await self._hp_load(update, context, area=False)
-            await self._hp_show(update, context, new_message=True)
+            if await self._hp_load(update, context, area=False):
+                await self._hp_show(update, context, new_message=True)
             return
 
-        if not st or st.get("driver") != tg:
+        stale = not _fresh(st) or st.get("driver") != tg
+        if not stale and action in ("t", "pg"):
+            stale = len(parts) < 4 or parts[2] != str(st["ver"]) or not parts[3].isdigit()
+        if stale:
             await q.answer(t("hotel.stale", tg_id=tg, button=button("btn.add_passengers", tg)),
                            show_alert=True)
             return
 
         if action in ("area", "hotel"):
             await q.answer()
-            await self._hp_load(update, context, area=(action == "area"))
-            await self._hp_show(update, context)
+            if await self._hp_load(update, context, area=(action == "area")):
+                await self._hp_show(update, context)
         elif action == "pg":
             await q.answer()
-            st["page"] = max(0, int(parts[2]))
-            await self._hp_show(update, context)
+            page = int(parts[3])
+            if page * PAGE < max(1, len(st["names"])):
+                st["page"] = page
+                await self._hp_show(update, context)
         elif action == "t":
-            i = int(parts[2]) if len(parts) > 2 and parts[2].isdigit() else -1
-            if not 0 <= i < len(st["names"]):
+            i = int(parts[3])
+            if not i < len(st["names"]):
                 await q.answer()
                 return
             name = st["names"][i]
@@ -266,9 +316,9 @@ class HotelMixin:
                 await q.answer(t("hotel.nobody_chosen", tg_id=tg), show_alert=True)
                 return
             await q.answer()
-            await q.edit_message_text(
-                t("hotel.confirm", tg_id=tg, names="\n".join(f"• {n}" for n in st["chosen"])),
-                reply_markup=InlineKeyboardMarkup([[
+            await _safe_edit(
+                q, t("hotel.confirm", tg_id=tg, names="\n".join(f"• {n}" for n in st["chosen"])),
+                InlineKeyboardMarkup([[
                     _ib(t("btn.hotel_confirm", tg_id=tg), "hp:ok"),
                     _ib(t("btn.hotel_back", tg_id=tg), "hp:back")]]))
         elif action == "back":
@@ -277,7 +327,7 @@ class HotelMixin:
         elif action == "x":
             await q.answer()
             context.user_data.pop("hp", None)
-            await q.edit_message_text(t("hotel.cancelled", tg_id=tg))
+            await _safe_edit(q, t("hotel.cancelled", tg_id=tg))
         elif action == "ok":
             await q.answer()
             await self._hp_commit(update, context, st)
@@ -295,36 +345,64 @@ class HotelMixin:
         left = HD.HOTEL_ADDS_PER_WEEK - await self._hdb(HD.hotel_adds_used, tg)
         names = st["chosen"][:max(0, left)]
         if not names:
-            await q.edit_message_text(t("hotel.limit_reached", tg_id=tg,
-                                        limit=HD.HOTEL_ADDS_PER_WEEK))
+            await _safe_edit(q, t("hotel.limit_reached", tg_id=tg, limit=HD.HOTEL_ADDS_PER_WEEK))
             return
-        await q.edit_message_text(t("hotel.adding", tg_id=tg))
-
-        nxt, added, driver_name = await self._add_names(update, context, tg, names,
-                                                        source="hotel")
+        await _safe_edit(q, t("hotel.adding", tg_id=tg))
+        try:
+            nxt, _added, _driver = await self._add_names(update, context, tg, names,
+                                                         source="hotel")
+        finally:
+            # «⏳ Добавляю…» не остаётся висеть: в сообщении — кого отправили,
+            # итог (кого добавили, кого нет и почему) — ответом ниже.
+            await _safe_edit(q, "\n".join(f"• {n}" for n in names))
         if nxt == ConversationHandler.END:
             # Приглашение «впиши имена» закрыто выбором из отеля: следующий
             # текст водителя — не имена пассажиров.
             context.user_data["ap_open"] = False
-        if not added:
+        if len(names) < len(st["chosen"]):
+            await self._reply(update, t("hotel.limit_reached", tg_id=tg,
+                                        limit=HD.HOTEL_ADDS_PER_WEEK))
+
+    async def _hotel_after_add(self, context, update, tg: int, driver_name: str,
+                               added: list[str], source: str) -> None:
+        """После любой записи пассажиров: что из этого — добавления из отеля.
+
+        list — отмечены галочками; text — вписаны руками, но бот показывал их
+        этому водителю в списке отеля за 7 дней; request — приняты по «🙋».
+        Все три идут в лимит недели и с пометкой 🏨 к админу; привязанному
+        пассажиру из списка — «тебя добавил X» с «🙅 Я с ним не езжу».
+        """
+        if not added or source not in ("hotel", "text", "request"):
             return
+        if not await self._hotels_ready():
+            return
+        from db import hotels as HD
+
+        via = {"hotel": "list", "text": "typed", "request": "request"}[source]
         try:
-            await self._hdb(HD.log_hotel_add, tg, driver_name or "", added)
-            links = await self._hdb(HD.linked_accounts, added)
+            names = (await self._hdb(HD.shown_recently, tg, added)
+                     if via == "typed" else list(added))
+            if not names:
+                return
+            await self._hdb(HD.log_hotel_add, tg, driver_name or "", names, via)
+            links = await self._hdb(HD.linked_accounts, names)
         except Exception:  # noqa: BLE001
             logger.exception("отели: добавление не записалось в журнал")
-            links = {}
+            return
+        if via == "typed":
+            await self.log_admin(context, "🏨 Вписаны из списка отеля руками",
+                                 f"{driver_name}: {', '.join(names)}", update)
         for name, ptg in links.items():
             if ptg == tg:
+                await self.log_admin(context, "⚠️ Водитель привязан к пассажиру",
+                                     f"{driver_name} (tg={tg}) привязан как {name}", update)
                 continue
-            try:
-                await context.bot.send_message(
-                    chat_id=ptg,
-                    text=t("hotel.added_notice", tg_id=ptg, driver=driver_name),
-                    reply_markup=InlineKeyboardMarkup(
-                        [[_ib(t("btn.not_riding", tg_id=ptg), f"hn:{tg}")]]))
-            except Exception:  # noqa: BLE001
-                logger.info("отели: пассажир %s не получил уведомление", name)
+            if via == "request":
+                continue          # просил сам — уведомление о принятии уходит отдельно
+            await self._send_quiet(
+                context, ptg, t("hotel.added_notice", tg_id=ptg, driver=driver_name),
+                reply_markup=InlineKeyboardMarkup(
+                    [[_ib(t("btn.not_riding", tg_id=ptg), f"hn:{tg}")]]))
 
     # ─────────────────────────── пассажир: опознание ───────────────────────────
 
@@ -336,11 +414,24 @@ class HotelMixin:
         return ReplyKeyboardMarkup(rows + [[button("btn.cancel", uid)]],
                                    resize_keyboard=True, one_time_keyboard=True)
 
-    def _hotel_keyboard(self, uid: int, names: list[str]) -> ReplyKeyboardMarkup:
-        rows = [names[i:i + 2] for i in range(0, len(names), 2)]
+    def _hotel_keyboard(self, uid: int, labels: list[str]) -> ReplyKeyboardMarkup:
+        rows = [labels[i:i + 2] for i in range(0, len(labels), 2)]
         return ReplyKeyboardMarkup(
             rows + [[button("btn.hotel_none", uid)], [button("btn.cancel", uid)]],
             resize_keyboard=True, one_time_keyboard=True)
+
+    @staticmethod
+    def _hotel_labels(hotels: list[tuple]) -> dict[str, int]:
+        """Подпись кнопки → id. Одинаковые названия различаются городом,
+        иначе жилец «скрытого» отеля не прошёл бы проверку никогда."""
+        names = [h[1] for h in hotels]
+        out: dict[str, int] = {}
+        for hid, name, city in hotels:
+            label = name if names.count(name) == 1 else f"{name} ({city or hid})"
+            while label in out:
+                label += " ·"
+            out[label] = hid
+        return out
 
     async def _hotel_search_known(self, update, context) -> tuple[Optional[int], bool]:
         """Водитель или привязанный: объект и отель уже известны — сразу
@@ -362,18 +453,24 @@ class HotelMixin:
         if not stay:
             return None, True
         await self._hotel_note_site(context, update, me.full_name, me.site, HD.SITE)
-        await self._hotel_results(update, context, me.person_id, me.full_name, stay)
+        await self._hotel_results_safe(update, context, me.person_id, me.full_name, stay)
         return await self._search_ask_mode(
             update, context, text=t("hsearch.or_city", tg_id=uid)), True
 
     async def _hotel_identify_start(self, update, context, name: str) -> Optional[int]:
-        """После имени — вопрос об объекте. None — человека нет в базе."""
+        """После имени — вопрос об объекте. None — дальше обычный поиск:
+        человека нет в базе или аккаунт уже знаем (водитель, привязан) —
+        второй личности у аккаунта не бывает."""
         uid = update.effective_user.id
         from db import hotels as HD
 
         try:
+            if await self._hdb(HD.whoami, uid):
+                return None
             person = await self._hdb(HD.person_by_name, name)
-            blocked = await self._hdb(HD.link_blocked, uid) if person else False
+            blocked = person is not None and (
+                await self._hdb(HD.link_blocked, uid)
+                or await self._hdb(HD.person_link_blocked, person.person_id))
         except Exception:  # noqa: BLE001
             logger.warning("отели: имя не проверилось", exc_info=True)
             return None
@@ -383,7 +480,7 @@ class HotelMixin:
             return await self._search_ask_mode(update, context,
                                                text=t("hsearch.blocked", tg_id=uid))
         context.user_data["hs"] = {"pid": person.person_id, "name": person.full_name,
-                                   "site": person.site}
+                                   "site": person.site, "at": time.time()}
         await self._reply(update, t("hsearch.ask_site", tg_id=uid),
                           reply_markup=self._site_keyboard(uid))
         return ST_HOTEL_SITE
@@ -392,7 +489,8 @@ class HotelMixin:
         uid = update.effective_user.id
         txt = (update.effective_message.text or "").strip()
         st = context.user_data.get("hs")
-        if not st:
+        if not _fresh(st):
+            context.user_data.pop("hs", None)
             return await self._search_ask_mode(update, context)
         from db import hotels as HD
 
@@ -404,55 +502,47 @@ class HotelMixin:
             return ST_HOTEL_SITE
         if site != HD.SITE:
             context.user_data.pop("hs", None)
-            if site and st.get("site") == HD.SITE:
-                await self._hotel_note_site(context, update, st["name"], st.get("site"), site)
             return await self._search_ask_mode(update, context,
                                                text=t("hsearch.other_site", tg_id=uid))
 
+        # Выбор отеля показываем всем одинаково — есть у имени бронь или нет:
+        # по ответу бота нельзя узнать, живёт ли человек в отеле. Само имя
+        # считается попыткой: больше трёх разных имён за сутки — пауза.
         try:
-            owner = await self._hdb(HD.link_owner, st["pid"])
-            stay = await self._hdb(HD.stay_of, st["pid"], _today())
             hotels = await self._hdb(HD.site_hotels)
+            await self._hdb(HD.log_attempt, uid, st["pid"], st["name"], "shown")
         except Exception:  # noqa: BLE001
-            logger.warning("отели: проверка объекта не удалась", exc_info=True)
+            logger.warning("отели: список отелей не прочитался", exc_info=True)
             context.user_data.pop("hs", None)
             return await self._search_ask_mode(update, context)
-
-        if owner is not None and owner != uid:
-            await self._hotel_conflict(update, context, st, owner)
-            return await self._search_ask_mode(update, context,
-                                               text=t("hsearch.conflict", tg_id=uid))
-        if not stay:
-            context.user_data.pop("hs", None)
-            return await self._search_ask_mode(update, context,
-                                               text=t("hsearch.no_stay", tg_id=uid))
-        await self._hotel_note_site(context, update, st["name"], st.get("site"), HD.SITE)
-        st["hotels"] = {name: hid for hid, name in hotels}
+        st["hotels"] = self._hotel_labels(hotels)
         await self._reply(update, t("hsearch.ask_hotel", tg_id=uid),
-                          reply_markup=self._hotel_keyboard(uid, [n for _, n in hotels]))
+                          reply_markup=self._hotel_keyboard(uid, list(st["hotels"])))
         return ST_HOTEL_PICK
 
-    async def _hotel_conflict(self, update, context, st: dict, owner: int) -> None:
+    async def _hotel_conflict(self, update, context, st: dict, detail: str) -> None:
         from db import hotels as HD
 
+        uid = update.effective_user.id
         try:
-            await self._hdb(HD.log_attempt, update.effective_user.id, st["pid"],
-                            st["name"], "conflict")
+            await self._hdb(HD.log_attempt, uid, st["pid"], st["name"], "conflict")
         except Exception:  # noqa: BLE001
             logger.warning("отели: попытка не записалась", exc_info=True)
-        await self.log_admin(context, "⚠️ Назвался чужим именем",
-                             f"{st['name']} уже привязан к tg={owner}", update)
+        if self._throttle(context, f"hconf:{uid}:{st['pid']}", 24 * 3600):
+            await self.log_admin(context, "⚠️ Назвался чужим именем",
+                                 f"{st['name']}: {detail}", update)
         context.user_data.pop("hs", None)
 
     async def hotel_pick(self, update, context):
         uid = update.effective_user.id
         txt = (update.effective_message.text or "").strip()
         st = context.user_data.get("hs")
-        if not st or "hotels" not in st:
+        if not _fresh(st) or "hotels" not in st:
+            context.user_data.pop("hs", None)
             return await self._search_ask_mode(update, context)
         from db import hotels as HD
 
-        names = list(st["hotels"])
+        labels = list(st["hotels"])
         if is_button(txt, "btn.hotel_none"):
             context.user_data.pop("hs", None)
             return await self._search_ask_mode(update, context,
@@ -460,50 +550,70 @@ class HotelMixin:
         hid = next((h for n, h in st["hotels"].items() if n.casefold() == txt.casefold()), None)
         if hid is None:
             await self._reply(update, t("hsearch.pick_hotel_again", tg_id=uid),
-                              reply_markup=self._hotel_keyboard(uid, names))
+                              reply_markup=self._hotel_keyboard(uid, labels))
             return ST_HOTEL_PICK
 
+        pid = st["pid"]
         try:
-            if await self._hdb(HD.link_blocked, uid):
+            if (await self._hdb(HD.link_blocked, uid)
+                    or await self._hdb(HD.person_link_blocked, pid)):
                 context.user_data.pop("hs", None)
                 return await self._search_ask_mode(update, context,
                                                    text=t("hsearch.blocked", tg_id=uid))
-            stay = await self._hdb(HD.stay_of, st["pid"], _today())
-            if stay and stay.hotel_id == hid:
-                linked = await self._hdb(HD.link, uid, st["pid"])
-            else:
+            stay = await self._hdb(HD.stay_of, pid, _today())
+            right = stay is not None and stay.hotel_id == hid
+            owner = await self._hdb(HD.link_owner, pid) if right else None
+            if right and owner is not None and owner != uid:
                 linked = None
-                await self._hdb(HD.log_attempt, uid, st["pid"], st["name"], "wrong_hotel")
-                blocked = await self._hdb(HD.link_blocked, uid)
+            elif right:
+                linked = await self._hdb(HD.link, uid, pid)
+            else:
+                await self._hdb(HD.log_attempt, uid, pid, st["name"], "wrong_hotel")
+                acc_blocked = await self._hdb(HD.link_blocked, uid)
+                name_blocked = await self._hdb(HD.person_link_blocked, pid)
         except Exception:  # noqa: BLE001
             logger.warning("отели: проверка отеля не удалась", exc_info=True)
             context.user_data.pop("hs", None)
             return await self._search_ask_mode(update, context)
 
-        if linked is None:
-            if blocked:
+        if not right:
+            if acc_blocked or name_blocked:
                 context.user_data.pop("hs", None)
-                await self.log_admin(context, "⚠️ Промахи с отелем",
-                                     f"назвался {st['name']}, два раза не тот отель", update)
+                await self.log_admin(
+                    context, "⚠️ Промахи с отелем",
+                    f"назвался {st['name']}: не тот отель"
+                    + (" — имя заморожено на сутки (промахи с разных аккаунтов)"
+                       if name_blocked else ""), update)
                 return await self._search_ask_mode(update, context,
                                                    text=t("hsearch.blocked", tg_id=uid))
             await self._reply(update, t("hsearch.wrong_hotel", tg_id=uid),
-                              reply_markup=self._hotel_keyboard(uid, names))
+                              reply_markup=self._hotel_keyboard(uid, labels))
             return ST_HOTEL_PICK
         if not linked:
-            owner = await self._hdb(HD.link_owner, st["pid"])
-            await self._hotel_conflict(update, context, st, owner or 0)
+            # Отель угадан, а имя уже за другим аккаунтом (или этот аккаунт
+            # уже чей-то) — сильный сигнал, админу.
+            detail = (f"уже привязан к tg={owner}" if owner is not None
+                      else "этот аккаунт уже привязан к другому человеку")
+            await self._hotel_conflict(update, context, st, detail)
             return await self._search_ask_mode(update, context,
                                                text=t("hsearch.conflict", tg_id=uid))
 
         context.user_data.pop("hs", None)
-        await self.log_admin(context, "🔗 Аккаунт привязан",
-                             f"{st['name']} — {stay.hotel_name}", update)
+        await self.log_admin(context, "🔗 Аккаунт привязан", st["name"], update)
+        await self._hotel_note_site(context, update, st["name"], st.get("site"), HD.SITE)
         await self._reply(update, t("hsearch.linked", tg_id=uid, name=st["name"]))
-        await self._hotel_results(update, context, st["pid"], st["name"], stay)
+        await self._hotel_results_safe(update, context, pid, st["name"], stay)
         return await self._search_ask_mode(update, context, text=t("hsearch.or_city", tg_id=uid))
 
     # ─────────────────────────── пассажир: выдача ───────────────────────────
+
+    async def _hotel_results_safe(self, update, context, person_id, name, stay) -> None:
+        """Выдача не должна оставить человека без ответа: сбой — и дальше
+        обычный поиск по городу и штату."""
+        try:
+            await self._hotel_results(update, context, person_id, name, stay)
+        except Exception:  # noqa: BLE001
+            logger.exception("отели: выдача водителей не собралась")
 
     async def _hotel_results(self, update, context, person_id: int, name: str, stay) -> None:
         uid = update.effective_user.id
@@ -528,7 +638,9 @@ class HotelMixin:
             taken = counts.get(h.telegram_id, 0)
             card = self._driver_card(d, viewer_id=uid, taken=taken, show_phone=False)
             if not h.same_hotel:
-                card += f"\n📍 {h.hotel_name}"
+                # Какой именно отель — не пишем: по названиям отелей проходят
+                # проверку личности (ревью 12/29).
+                card += "\n📍 " + t("hsearch.nearby", tg_id=uid)
             cards.append((not h.same_hotel, taken >= MAX_PASSENGERS, card, h, d))
         cards.sort(key=lambda c: (c[0], c[1]))
         cards = cards[:MAX_CARDS]
@@ -537,22 +649,33 @@ class HotelMixin:
             await self._reply(update, t("hsearch.none", tg_id=uid))
             return
 
-        parts = [t("hsearch.header", tg_id=uid, hotel=stay.hotel_name),
-                 "\n\n".join(c[2] for c in cards)]
+        tail = []
         buttons = []
         if riding:
-            parts.append(t("hsearch.riding", tg_id=uid, driver=riding[1],
-                           button=button("btn.leave_carpool", uid)))
+            tail.append(t("hsearch.riding", tg_id=uid, driver=riding[1],
+                          button=button("btn.leave_carpool", uid)))
         elif not viewer_drives:
             buttons = [[_ib(t("btn.hreq_ask", tg_id=uid, name=d.name), f"rq:{h.person_id}")]
                        for _, full, _, h, d in cards if not full]
             if buttons:
-                parts.append(t("hsearch.request_hint", tg_id=uid))
+                tail.append(t("hsearch.request_hint", tg_id=uid))
         date_line = self._hotels_date_line(uid)
         if date_line:
-            parts.append(date_line)
-        await self._reply(update, "\n\n".join(parts),
-                          reply_markup=InlineKeyboardMarkup(buttons) if buttons else None)
+            tail.append(date_line)
+
+        # Карточки — пачками до лимита Telegram, кнопки — под последней.
+        chunks, cur = [], t("hsearch.header", tg_id=uid, hotel=stay.hotel_name)
+        for block in [c[2] for c in cards] + tail:
+            if len(cur) + 2 + len(block) > _TG_LIMIT:
+                chunks.append(cur)
+                cur = block[:_TG_LIMIT]
+            else:
+                cur += "\n\n" + block
+        chunks.append(cur)
+        for i, chunk in enumerate(chunks):
+            last = i == len(chunks) - 1
+            await self._reply(update, chunk, reply_markup=(
+                InlineKeyboardMarkup(buttons) if last and buttons else None))
 
     # ─────────────────────────── «🙋 Попроситься» ───────────────────────────
 
@@ -609,12 +732,21 @@ class HotelMixin:
             return
         await self._reply(update, t("hreq.sent", tg_id=uid, driver=driver.name))
         await self.log_admin(context, "🙋 Просится в машину",
-                             f"{me.full_name} → {driver.name} ({stay.hotel_name})", update)
+                             f"{me.full_name} → {driver.name}", update)
 
     def _rq_driver_keyboard(self, dtg: int, rid: int) -> InlineKeyboardMarkup:
         return InlineKeyboardMarkup([[
             _ib(t("btn.hotel_confirm", tg_id=dtg), f"ra:{rid}:y"),
             _ib(t("btn.hreq_no", tg_id=dtg), f"ra:{rid}:n")]])
+
+    async def _drop_request_buttons(self, context, reqs) -> None:
+        for r in reqs:
+            if r and r.driver_message_id:
+                try:
+                    await context.bot.edit_message_reply_markup(
+                        chat_id=r.driver_tg, message_id=r.driver_message_id, reply_markup=None)
+                except Exception:  # noqa: BLE001
+                    pass
 
     async def _ra_callback(self, update, context, parts: list[str]) -> None:
         q = update.callback_query
@@ -629,22 +761,49 @@ class HotelMixin:
         if req is None or req.driver_tg != uid:
             await q.answer(t("hreq.not_yours", tg_id=uid), show_alert=True)
             return
+
+        async def closed() -> None:
+            await q.answer(t("hreq.closed", tg_id=uid), show_alert=True)
+            try:
+                await _safe_edit(q, None, None)
+            except Exception:  # noqa: BLE001
+                pass
+
+        if req.status != "pending":
+            await closed()
+            return
+        ptg = req.passenger_tg
+
+        if yes:
+            # Просил ли ещё тот, за кого просили: привязку могли снять.
+            me = await self._hdb(HD.whoami, ptg)
+            if me is None or me.person_id != req.passenger_id:
+                await self._hdb(HD.request_close, rid, "canceled")
+                await closed()
+                return
+            riding = await asyncio.to_thread(self.sheets.find_driver_for_passenger,
+                                             req.passenger_name)
+            if riding:
+                if await self._hdb(HD.request_close, rid, "canceled"):
+                    await q.answer()
+                    await _safe_edit(q, None, None)
+                    await self._reply(update, t("hreq.already_riding", tg_id=uid,
+                                                passenger=req.passenger_name, driver=riding[1]))
+                else:
+                    await closed()
+                return
+
         # Закрываем до записи: второе нажатие (или ответ с другого устройства)
         # найдёт запрос уже закрытым и ничего не добавит дважды.
         if not await self._hdb(HD.request_close, rid, "accepted" if yes else "declined"):
-            await q.answer(t("hreq.closed", tg_id=uid), show_alert=True)
-            try:
-                await q.edit_message_reply_markup(reply_markup=None)
-            except Exception:  # noqa: BLE001
-                pass
+            await closed()
             return
         await q.answer()
         try:
-            await q.edit_message_reply_markup(reply_markup=None)
+            await _safe_edit(q, None, None)
         except Exception:  # noqa: BLE001
             pass
 
-        ptg = req.passenger_tg
         if not yes:
             await self._reply(update, t("hreq.declined_done", tg_id=uid,
                                         passenger=req.passenger_name))
@@ -655,15 +814,28 @@ class HotelMixin:
                                  update)
             return
 
-        _, added, driver_name = await self._add_names(update, context, uid,
-                                                      [req.passenger_name], source="request")
-        if added:
-            await self._send_quiet(context, ptg, t("hreq.accepted", tg_id=ptg,
-                                                   driver=driver_name or req.driver_name))
-        else:
+        try:
+            _, added, driver_name = await self._add_names(update, context, uid,
+                                                          [req.passenger_name], source="request")
+        except Exception:
+            logger.exception("отели: запрос %s не записался", rid)
+            added, driver_name = [], None
+            await self._reply(update, t("generic.error", tg_id=uid))
+        if not added:
             await self._hdb(HD.request_close, rid, "failed", from_status="accepted")
             await self._send_quiet(context, ptg, t("hreq.add_failed", tg_id=ptg,
                                                    driver=req.driver_name))
+            return
+        await self._send_quiet(context, ptg, t("hreq.accepted", tg_id=ptg,
+                                               driver=driver_name or req.driver_name))
+        others = await self._hdb(HD.request_cancel_others, req.passenger_id, rid)
+        await self._drop_request_buttons(context, others)
+        since = await self._hdb(HD.link_since, ptg)
+        if since is not None and datetime.now(timezone.utc) - since < HD.YOUNG_LINK:
+            hours = int((datetime.now(timezone.utc) - since).total_seconds() // 3600)
+            await self.log_admin(context, "🙋 Принят по запросу со свежей привязкой",
+                                 f"{req.passenger_name} → {req.driver_name}: привязан {hours} ч назад",
+                                 update)
 
     async def _send_quiet(self, context, chat_id: int, text: str, **kwargs) -> bool:
         try:
@@ -674,29 +846,39 @@ class HotelMixin:
             return False
 
     async def hotel_requests_job(self, context) -> None:
-        """Раз в 15 минут: напомнить водителю через 6 часов, закрыть через сутки."""
-        if not await self._hotels_ready():
-            return
+        """Раз в 15 минут: напомнить водителю через 6 часов, закрыть через сутки.
+        Истечение работает и при выключенном поиске: запрос не должен висеть
+        неделями и стать принятым, когда поиск включат снова."""
         from db import hotels as HD
 
+        if not HD.enabled():
+            return
         try:
             remind, expired = await self._hdb(HD.requests_due)
         except Exception:  # noqa: BLE001
             logger.exception("отели: запросы не проверились")
             return
+        on = await self._hotels_ready()
         for r in remind:
+            if not on:
+                continue
+            try:
+                riding = await asyncio.to_thread(self.sheets.find_driver_for_passenger,
+                                                 r.passenger_name)
+            except Exception:  # noqa: BLE001
+                riding = None
+            if riding:
+                # Уже едет с кем-то — напоминать водителю не о чем.
+                await self._hdb(HD.request_close, r.id, "canceled")
+                await self._drop_request_buttons(context, [r])
+                continue
             await self._send_quiet(context, r.driver_tg,
                                    t("hreq.reminder", tg_id=r.driver_tg, passenger=r.passenger_name),
                                    reply_markup=self._rq_driver_keyboard(r.driver_tg, r.id))
         for r in expired:
             await self._send_quiet(context, r.passenger_tg,
                                    t("hreq.expired", tg_id=r.passenger_tg, driver=r.driver_name))
-            if r.driver_message_id:
-                try:
-                    await context.bot.edit_message_reply_markup(
-                        chat_id=r.driver_tg, message_id=r.driver_message_id, reply_markup=None)
-                except Exception:  # noqa: BLE001
-                    pass
+        await self._drop_request_buttons(context, expired)
 
     # ─────────────────────────── «🙅 Я с ним не езжу» ───────────────────────────
 
@@ -713,18 +895,28 @@ class HotelMixin:
         found = (await asyncio.to_thread(self.sheets.find_driver_for_passenger, me.full_name)
                  if me else None)
         if not found or int(found[0]) != driver_tg:
-            await q.edit_message_text(t("hotel.not_riding_stale", tg_id=uid))
+            await _safe_edit(q, t("hotel.not_riding_stale", tg_id=uid))
             return
         hit = await asyncio.to_thread(self.sheets.unlink_passenger_everywhere,
                                       me.full_name, except_tgid=0)
         if hit is None:
-            await q.edit_message_text(t("hotel.not_riding_stale", tg_id=uid))
+            await _safe_edit(q, t("hotel.not_riding_stale", tg_id=uid))
             return
-        await q.edit_message_text(t("hotel.not_riding_done", tg_id=uid, driver=found[1]))
+        # Как открепление админом: этот водитель не впишет его обратно ни
+        # галочкой, ни руками, пока админ не разрешит (/allow).
+        try:
+            from db import holds
+
+            await asyncio.to_thread(holds.add, driver_tg, me.full_name,
+                                    by=f"passenger:{uid}", driver=found[1])
+        except Exception:  # noqa: BLE001
+            logger.exception("отели: открепление не запомнилось")
+        await _safe_edit(q, t("hotel.not_riding_done", tg_id=uid, driver=found[1]))
         await self._notify_driver_unlinked(context, driver_tg, "leave.driver_notice",
                                            passenger=me.full_name)
         await self.log_admin(context, "🙅 Не ездит с водителем",
-                             f"{me.full_name} ← {found[1]} (добавлен из отеля)", update)
+                             f"{me.full_name} ← {found[1]} (добавлен из отеля); вписать"
+                             f" обратно — после /allow", update)
 
     # ─────────────────────────── админ ───────────────────────────
 
@@ -737,7 +929,8 @@ class HotelMixin:
         if not name:
             await self._reply(update, "/tg_unlink <имя>\n\nСнимает привязку Telegram-аккаунта"
                                       " к человеку (поиск по отелям). Человек сможет назваться"
-                                      " заново, проверившись своим отелем.")
+                                      " заново, проверившись своим отелем. Его открытые"
+                                      " запросы «🙋» закрываются.")
             return
         from db import hotels as HD
 
@@ -764,6 +957,10 @@ class HotelMixin:
                  "ra": self._ra_callback, "hn": self._hn_callback}.get(parts[0])
         if route is None:
             await q.answer()
+            return
+        # Выключатель HOTEL_SEARCH=off гасит и старые кнопки в чатах.
+        if not await self._hotels_ready():
+            await q.answer(t("hotel.unavailable", tg_id=q.from_user.id), show_alert=True)
             return
         try:
             await route(update, context, parts)

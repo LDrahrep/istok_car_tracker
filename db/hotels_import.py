@@ -418,6 +418,20 @@ def norm_header(s: str) -> str:
     return clean(s).casefold()
 
 
+def default_area(name: str, city: str) -> str:
+    """Район нового отеля по карте 12/29 (Q9): остров и Port Isabel отдельно
+    от материка, San Benito отдельно, в Harlingen центр (Quality Inn, Motel 6)
+    и юг у Expressway 83. Район потом можно поправить в базе руками."""
+    n, c = clean(name).casefold(), clean(city).casefold()
+    if "padre" in c or "isabel" in c or "padre" in n:
+        return "island"
+    if "san benito" in c or "san benito" in n:
+        return "san-benito"
+    if "quality inn" in n or "motel 6" in n:
+        return "harlingen-center"
+    return "harlingen-south"
+
+
 def load_persons(cur) -> list[Person]:
     cur.execute("SELECT id, full_name, name_key, shift, current_site_id, is_active FROM person")
     return [Person(*r) for r in cur.fetchall()]
@@ -433,7 +447,8 @@ def load_name_map(cur) -> dict[str, Optional[int]]:
 
 def apply(conn, p: Plan, *, source: str, actor: str, force: bool = False) -> dict:
     """Пишет план одной транзакцией. Пропавшие из листа брони — is_current = false.
-    Новый отель заводится без района: район ставит админ."""
+    Новый отель получает район по default_area; пустой район у старого
+    отеля заполняется так же (ручной район не трогаем)."""
     from psycopg.pq import TransactionStatus
     # Внутри открытой транзакции conn.transaction() — всего лишь savepoint:
     # запись не закоммитится, а чужой rollback сотрёт и её.
@@ -447,24 +462,38 @@ def apply(conn, p: Plan, *, source: str, actor: str, force: bool = False) -> dic
         cur.execute("INSERT INTO hotel_import_run (source, actor) VALUES (%s, %s) RETURNING id",
                     (source, actor))
         run = cur.fetchone()[0]
-        cur.execute("SELECT id, name, address, aliases FROM hotel")
+        cur.execute("SELECT id, name, address, aliases FROM hotel WHERE site_id = %s", (SITE,))
         known = cur.fetchall()
-        ids, new_hotels = [], []
+        ids, new_hotels, readdressed = [], [], []
         for h in p.hotels:
             alias = norm_header(h.header)
             hid = next((i for i, n, a, al in known
                         if alias in (al or []) or (norm_header(n), norm_header(a)) == (norm_header(h.name), norm_header(h.address))),
                        None)
             if hid is None:
-                cur.execute("INSERT INTO hotel (site_id, name, address, city, aliases) VALUES (%s, %s, %s, %s, %s)"
+                # В шапке поправили адрес: тот же отель, если название
+                # совпало ровно с одним известным (тёзок не склеиваем).
+                same = [i for i, n, _a, _al in known if norm_header(n) == norm_header(h.name)]
+                twins = sum(norm_header(x.name) == norm_header(h.name) for x in p.hotels)
+                if len(same) == 1 and twins == 1:
+                    hid = same[0]
+                    cur.execute("UPDATE hotel SET address = %s, city = %s WHERE id = %s"
+                                " AND NOT EXISTS (SELECT 1 FROM hotel o WHERE o.name = %s"
+                                "                 AND o.address = %s AND o.id <> %s)",
+                                (h.address, h.city, hid, h.name, h.address, hid))
+                    readdressed.append(h.name)
+            if hid is None:
+                cur.execute("INSERT INTO hotel (site_id, name, address, city, area, aliases)"
+                            " VALUES (%s, %s, %s, %s, %s, %s)"
                             " ON CONFLICT (name, address) DO UPDATE SET aliases = hotel.aliases RETURNING id",
-                            (SITE, h.name, h.address, h.city, [alias]))
+                            (SITE, h.name, h.address, h.city, default_area(h.name, h.city), [alias]))
                 hid = cur.fetchone()[0]
                 new_hotels.append(h.name)
-            else:
-                cur.execute("UPDATE hotel SET aliases = array_append(aliases, %s), is_active = true"
-                            " WHERE id = %s AND NOT (%s = ANY(aliases))", (alias, hid, alias))
-                cur.execute("UPDATE hotel SET is_active = true WHERE id = %s", (hid,))
+            cur.execute("UPDATE hotel SET aliases = array_append(aliases, %s)"
+                        " WHERE id = %s AND NOT (%s = ANY(aliases))", (alias, hid, alias))
+            cur.execute("UPDATE hotel SET is_active = true,"
+                        " area = CASE WHEN area = '' THEN %s ELSE area END WHERE id = %s",
+                        (default_area(h.name, h.city), hid))
             ids.append(hid)
         seen = []
         for s in p.stays:
@@ -476,9 +505,10 @@ def apply(conn, p: Plan, *, source: str, actor: str, force: bool = False) -> dic
         cur.execute("UPDATE hotel_stay SET is_current = false, updated_at = now()"
                     " WHERE is_current AND NOT (id = ANY(%s))", (seen,))
         gone = cur.rowcount
-        cur.execute("UPDATE hotel SET is_active = false WHERE is_active AND NOT (id = ANY(%s))",
-                    (list(set(ids)),))
-        stats = {"run": run, "hotels": len(ids), "new_hotels": new_hotels, "stays": len(p.stays),
+        cur.execute("UPDATE hotel SET is_active = false WHERE is_active AND site_id = %s"
+                    " AND NOT (id = ANY(%s))", (SITE, list(set(ids))))
+        stats = {"run": run, "hotels": len(ids), "new_hotels": new_hotels,
+                 "readdressed": readdressed, "stays": len(p.stays),
                  "matched": p.matched, "unmatched": len(p.unmatched), "gone": gone}
         cur.execute("UPDATE hotel_import_run SET finished_at = now(), hotels = %s, stays = %s,"
                     " matched = %s, unmatched = %s WHERE id = %s",
@@ -546,6 +576,12 @@ def main(argv=None) -> int:
             return 0
         stats = apply(conn, p, source=a.source, actor=a.actor, force=a.force)
         print("\nЗаписано:", json.dumps(stats, ensure_ascii=False))
+        if stats["new_hotels"]:
+            # Новый отель — проверить район: от него зависит выдача соседям.
+            print("\n⚠️  НОВЫЕ ОТЕЛИ (проверь район в таблице hotel):\n  • "
+                  + "\n  • ".join(stats["new_hotels"]))
+        if stats["readdressed"]:
+            print("\nАдрес обновлён по названию:\n  • " + "\n  • ".join(stats["readdressed"]))
     return 0
 
 

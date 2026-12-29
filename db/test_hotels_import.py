@@ -245,3 +245,39 @@ def test_apply_refuses_open_transaction(conn):
     p = hi.plan(hi.parse_sheet(grid()), PERSONS, {}, TODAY)
     with pytest.raises(RuntimeError):
         hi.apply(conn, p, source="t", actor="t")
+
+
+@pytest.mark.parametrize("name,city,area", [
+    ("La Copa Inn Beach Hotel", "South Padre Island", "island"),
+    ("Casa Rosa Inn", "Port Isabel", "island"),
+    ("ABVI & Suites San Benito", "San Benito", "san-benito"),
+    ("Quality Inn Harlingen", "Harlingen", "harlingen-center"),
+    ("Motel 6 Harlingen, TX", "Harlingen", "harlingen-center"),
+    ("Candlewood Suites Harlingen By IHG", "Harlingen", "harlingen-south"),
+])
+def test_default_area(name, city, area):
+    assert hi.default_area(name, city) == area
+
+
+def test_new_hotels_get_an_area_and_manual_area_is_kept(conn):
+    run(conn)
+    areas = dict(q(conn, "SELECT name, area FROM hotel"))
+    assert areas["Motel 6 Harlingen, TX"] == "harlingen-center"
+    assert areas["Candlewood Suites Harlingen By IHG"] == "harlingen-south"
+    assert all(areas.values()), "без района соседние отели не находятся"
+    with conn.cursor() as cur:
+        cur.execute("UPDATE hotel SET area = 'custom' WHERE name LIKE 'Candlewood%%'")
+    conn.commit()
+    run(conn)
+    assert q(conn, "SELECT area FROM hotel WHERE name LIKE 'Candlewood%%'") == [("custom",)]
+
+
+def test_edited_address_keeps_the_same_hotel(conn):
+    run(conn)
+    g = grid()
+    g[0][1] = "Candlewood Suites Harlingen By IHG   4321 South Expressway 83, Harlingen, TX"
+    s = run(conn, g)
+    assert s["new_hotels"] == [] and s["readdressed"] == ["Candlewood Suites Harlingen By IHG"]
+    assert q(conn, "SELECT count(*) FROM hotel")[0][0] == 3
+    assert s["gone"] == 0
+    assert "4321" in q(conn, "SELECT address FROM hotel WHERE name LIKE 'Candlewood%%'")[0][0]

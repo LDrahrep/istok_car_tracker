@@ -13,6 +13,7 @@ Brownsville: в других объектах отелей в базе нет.
 """
 from __future__ import annotations
 
+import json
 import logging
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
@@ -32,6 +33,9 @@ STALE_DAYS = 14            # без отметок дольше — в спис�
 HOTEL_ADDS_PER_WEEK = 2    # сколько человек водитель добавляет из отеля за 7 дней
 LINK_MISSES_PER_DAY = 2    # промахи с отелем, после которых привязка ждёт сутки
 NAME_TRIES_PER_DAY = 3     # разные имена с одного аккаунта за сутки
+PERSON_MISSES_PER_DAY = 3  # промахи по одному имени со всех аккаунтов — имя замораживается
+SHOWN_DAYS = 7             # имя из списка отеля, вписанное руками, — тоже добавление из отеля
+YOUNG_LINK = timedelta(hours=48)  # свежая привязка у просящегося — пометка админу
 
 REQ_PENDING_MAX = 2        # запросов «попроситься» в ожидании у пассажира
 REQ_PER_DAY = 5
@@ -134,16 +138,21 @@ def stay_of(conn, person_id: int, day: date) -> Optional[Stay]:
     return Stay(*row) if row else None
 
 
-def site_hotels(conn) -> list[tuple[int, str]]:
+def site_hotels(conn) -> list[tuple[int, str, str]]:
+    """(id, название, город) отелей объекта — для кнопок выбора отеля."""
     return [tuple(r) for r in conn.execute(
-        "SELECT id, name FROM hotel WHERE site_id = %s AND is_active ORDER BY name", (SITE,))]
+        "SELECT id, name, city FROM hotel WHERE site_id = %s AND is_active ORDER BY name, id",
+        (SITE,))]
 
 
 def data_date(conn) -> Optional[date]:
-    """На какую дату данные отелей: последний удачный импорт."""
+    """На какую дату данные отелей: последний удачный импорт, по местному
+    времени объекта (вечерний импорт по UTC — это уже завтра)."""
+    from .capture import CAPTURE_TZ
+
     row = conn.execute(
         "SELECT max(finished_at) FROM hotel_import_run WHERE error IS NULL").fetchone()
-    return row[0].date() if row and row[0] else None
+    return row[0].astimezone(CAPTURE_TZ).date() if row and row[0] else None
 
 
 # ─────────────────────────── привязка аккаунта ───────────────────────────
@@ -153,8 +162,18 @@ def log_attempt(conn, tg_id: int, person_id: Optional[int], typed: str, result: 
                  " VALUES (%s, %s, %s, %s)", (tg_id, person_id, typed[:200], result))
 
 
+def person_link_blocked(conn, person_id: int) -> bool:
+    """Имя замораживается на сутки после трёх промахов с отелем со всех
+    аккаунтов вместе: иначе отель подбирают с нескольких аккаунтов по очереди."""
+    return conn.execute(
+        "SELECT count(*) FROM tg_link_attempt WHERE person_id = %s AND result = 'wrong_hotel'"
+        " AND created_at > now() - interval '24 hours'", (person_id,)).fetchone()[0] \
+        >= PERSON_MISSES_PER_DAY
+
+
 def link_blocked(conn, tg_id: int) -> bool:
-    """Сутки паузы после двух промахов с отелем или трёх разных имён."""
+    """Сутки паузы после двух промахов с отелем или трёх разных имён
+    (имя считается, как только бот показал по нему выбор отеля)."""
     misses, names = conn.execute(
         "SELECT count(*) FILTER (WHERE result = 'wrong_hotel'),"
         "       count(DISTINCT person_id) FILTER (WHERE person_id IS NOT NULL)"
@@ -174,12 +193,15 @@ def link_owner(conn, person_id: int) -> Optional[int]:
 
 
 def link(conn, tg_id: int, person_id: int, method: str = "hotel_check") -> bool:
-    """Привязать аккаунт к человеку. False — один из них уже привязан."""
+    """Привязать аккаунт к человеку. False — один из них уже привязан.
+    Аккаунт водителя к чужому имени не привязывается: иначе водитель
+    «становится» своим пассажиром и сам себе гасит «🙅 Я с ним не езжу»."""
     owner = link_owner(conn, person_id)
     if owner is not None:
         return owner == tg_id
-    taken = conn.execute("SELECT 1 FROM tg_link WHERE telegram_id = %s AND revoked_at IS NULL",
-                         (tg_id,)).fetchone()
+    taken = conn.execute("SELECT 1 FROM tg_link WHERE telegram_id = %s AND revoked_at IS NULL"
+                         " UNION ALL SELECT 1 FROM person WHERE telegram_id = %s",
+                         (tg_id, tg_id)).fetchone()
     if taken:
         return False
     conn.execute("INSERT INTO tg_link (telegram_id, person_id, method, confirmed_by)"
@@ -202,7 +224,17 @@ def revoke_link(conn, typed: str, by: str) -> Optional[tuple[str, int]]:
         conn.execute("INSERT INTO audit_log (actor, action, subject, details)"
                      " VALUES (%s, 'tg_unlink', %s, jsonb_build_object('telegram_id', %s::bigint))",
                      (by, row[0], row[1]))
+        # Запросы, отправленные с этого аккаунта, больше не его: водитель не
+        # должен добавить человека по просьбе того, кто им назвался.
+        conn.execute("UPDATE ride_request SET status = 'canceled', answered_at = now()"
+                     " WHERE passenger_tg = %s AND status = 'pending'", (row[1],))
     return (row[0], int(row[1])) if row else None
+
+
+def link_since(conn, tg_id: int) -> Optional[datetime]:
+    row = conn.execute("SELECT confirmed_at FROM tg_link WHERE telegram_id = %s"
+                       " AND revoked_at IS NULL", (tg_id,)).fetchone()
+    return row[0] if row else None
 
 
 def linked_accounts(conn, names: list[str]) -> dict[str, int]:
@@ -320,13 +352,37 @@ def hotel_adds_used(conn, driver_tg: int) -> int:
         " AND happened_at > now() - interval '7 days'", (driver_tg,)).fetchone()[0]
 
 
-def log_hotel_add(conn, driver_tg: int, driver_name: str, names: list[str]) -> None:
+def log_hotel_add(conn, driver_tg: int, driver_name: str, names: list[str],
+                  via: str = "list") -> None:
+    """via: list — галочками, typed — вписан руками после показа в списке,
+    request — принят по «🙋 Попроситься». Лимит недели считает все три."""
     for n in names:
         conn.execute(
             "INSERT INTO audit_log (actor, action, subject, details)"
             " VALUES (%s, 'hotel_add', %s, jsonb_build_object("
-            "   'driver_tg', %s::bigint, 'driver', %s::text))",
-            (f"bot:{driver_tg}", n, driver_tg, driver_name))
+            "   'driver_tg', %s::bigint, 'driver', %s::text, 'via', %s::text))",
+            (f"bot:{driver_tg}", n, driver_tg, driver_name, via))
+
+
+def log_list_shown(conn, driver_tg: int, names: list[str]) -> None:
+    """Кого бот показал водителю в списке отеля: вписанный потом руками
+    человек из этого списка — тоже добавление из отеля (ревью 12/29)."""
+    if names:
+        conn.execute(
+            "INSERT INTO audit_log (actor, action, subject, details)"
+            " VALUES (%s, 'hotel_list_shown', '', jsonb_build_object("
+            "   'driver_tg', %s::bigint, 'names', %s::jsonb))",
+            (f"bot:{driver_tg}", driver_tg, json.dumps(names, ensure_ascii=False)))
+
+
+def shown_recently(conn, driver_tg: int, names: list[str]) -> list[str]:
+    """Какие из имён бот показывал этому водителю в списке отеля за 7 дней."""
+    rows = conn.execute(
+        "SELECT DISTINCT jsonb_array_elements_text(details->'names') FROM audit_log"
+        " WHERE action = 'hotel_list_shown' AND (details->>'driver_tg')::bigint = %s"
+        "   AND happened_at > now() - %s", (driver_tg, timedelta(days=SHOWN_DAYS))).fetchall()
+    shown = {name_key(r[0]) for r in rows}
+    return [n for n in names if name_key(n) in shown]
 
 
 # ─────────────────────────── «🙋 Попроситься» ───────────────────────────
@@ -395,6 +451,16 @@ def request_close(conn, req_id: int, status: str, *, from_status: str = "pending
         "UPDATE ride_request SET status = %s, answered_at = now()"
         " WHERE id = %s AND status = %s RETURNING id", (status, req_id, from_status)).fetchone()
     return row is not None
+
+
+def request_cancel_others(conn, passenger_id: int, except_id: int) -> list[Request]:
+    """Пассажира взял один водитель — остальные его запросы закрываются,
+    чтобы другим водителям не пришло напоминание о том, кто уже едет."""
+    ids = [r[0] for r in conn.execute(
+        "UPDATE ride_request SET status = 'canceled', answered_at = now()"
+        " WHERE passenger_id = %s AND status = 'pending' AND id <> %s RETURNING id",
+        (passenger_id, except_id))]
+    return [request_get(conn, i) for i in ids]
 
 
 def request_set_message(conn, req_id: int, message_id: int) -> None:

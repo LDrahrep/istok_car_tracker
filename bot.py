@@ -186,6 +186,12 @@ def build_app():
             payload = f"[callback] {update.callback_query.data}"
         else:
             payload = "[non-text update]"
+        # Выбранный отель — ответ на проверку личности: в логах Railway его
+        # не держим (ревью 12/29).
+        hs = (context.user_data or {}).get("hs") if context.user_data is not None else None
+        if isinstance(hs, dict) and payload.strip().casefold() in {
+                str(k).casefold() for k in (hs.get("hotels") or {})}:
+            payload = "[hotel choice]"
 
         logger.info(
             "INCOMING uid=%s username=@%s name=%s chat_id=%s chat_type=%s payload=%r",
