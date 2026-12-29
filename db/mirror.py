@@ -298,7 +298,7 @@ def rebuild_day(day: Optional[date] = None) -> dict:
     позже снимка, свежее — ON CONFLICT DO NOTHING оставит его на месте.
     """
     from .cardlog import day_cards
-    from .importer import HISTORY_DAYS, build_carpool, name_key
+    from .importer import HISTORY_DAYS, build_carpool, name_key, place_links
     from .capture import today_in_business_tz
     from .store import _connect, enabled
 
@@ -364,6 +364,21 @@ def rebuild_day(day: Optional[date] = None) -> dict:
                 "DELETE FROM carpool WHERE ride_date = %s AND source = 'snapshot'",
                 (day,),
             )
+            # Те же правила, что у часовой пересборки (пп. 18–19): снятые админом
+            # поездки не возвращаются, связь на занятом месте пересаживается.
+            # Без этого после 21:05 до следующего часа в базе были другие числа.
+            cur.execute("SELECT driver_id, passenger_id, seat FROM carpool"
+                        " WHERE ride_date = %s", (day,))
+            occupied: dict = {}
+            taken: set = set()
+            for driver_id, passenger_id, seat in cur.fetchall():
+                occupied.setdefault((day, driver_id), set()).add(seat)
+                taken.add((day, passenger_id))
+            cur.execute("SELECT ride_date, passenger_id, driver_id FROM carpool_exclusion"
+                        " WHERE ride_date = %s", (day,))
+            excluded = {tuple(r) for r in cur.fetchall()}
+            links, placement = place_links(links, occupied=occupied, taken=taken,
+                                           excluded=excluded)
             cur.executemany(
                 "INSERT INTO carpool (ride_date, driver_id, passenger_id, seat,"
                 " source) VALUES (%s, %s, %s, %s, 'snapshot')"
@@ -378,4 +393,5 @@ def rebuild_day(day: Optional[date] = None) -> dict:
 
     return {"enabled": True, "day": day, "drivers": len(snapshots),
             "written": len(links), "total": total,
-            "unresolved": sum(len(v) for v in problems.values())}
+            "unresolved": sum(len(v) for v in problems.values()),
+            "excluded": len(placement["excluded"]), "reseated": len(placement["reseated"])}

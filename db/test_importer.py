@@ -746,24 +746,40 @@ def test_manual_row_keeps_priority():
     assert report["manual"] == [(DAY, P1, D1)]
 
 
+NEW = date(2026, 12, 29)  # после RESEAT_FROM: пересадка действует
+
+
 def test_occupied_seat_moves_to_next_free_one():
     """п.19: место занято строкой бота — связь не теряется, а пересаживается."""
-    rows, report = place_links([CarpoolLink(DAY, D1, P1, 1)], occupied={(DAY, D1): {1}},
+    rows, report = place_links([CarpoolLink(NEW, D1, P1, 1)], occupied={(NEW, D1): {1}},
                                taken=set(), excluded=set())
     assert [(r.passenger_id, r.seat) for r in rows] == [(P1, 2)]
-    assert report["reseated"] == [(DAY, P1, D1, 1, 2)]
+    assert report["reseated"] == [(NEW, P1, D1, 1, 2)]
 
 
 def test_links_of_one_driver_do_not_collide_with_each_other():
     """Две карточки водителя за день (снимок + часовой журнал) дают место 1 дважды."""
-    rows, _ = place_links([CarpoolLink(DAY, D1, P1, 1), CarpoolLink(DAY, D1, P2, 1)],
+    rows, _ = place_links([CarpoolLink(NEW, D1, P1, 1), CarpoolLink(NEW, D1, P2, 1)],
                           occupied={}, taken=set(), excluded=set())
     assert sorted((r.passenger_id, r.seat) for r in rows) == [(P1, 1), (P2, 2)]
 
 
 def test_full_car_is_reported_not_dropped_silently():
-    rows, report = place_links([CarpoolLink(DAY, D1, P1, 1)],
-                               occupied={(DAY, D1): {1, 2, 3, 4, 5, 6}},
+    rows, report = place_links([CarpoolLink(NEW, D1, P1, 1)],
+                               occupied={(NEW, D1): {1, 2, 3, 4, 5, 6}},
                                taken=set(), excluded=set())
     assert rows == []
-    assert report["no_seat"] == [(DAY, P1, D1)]
+    assert report["no_seat"] == [(NEW, P1, D1)]
+
+
+def test_old_days_keep_the_old_conflict_rule():
+    """Ревью 12/29: пересадка задним числом поменяла бы оплаченные периоды и
+    записанную сводку — до RESEAT_FROM связь на занятом месте не пишется, как раньше."""
+    rows, report = place_links([CarpoolLink(DAY, D1, P1, 1), CarpoolLink(DAY, D1, P2, 1)],
+                               occupied={(DAY, D1): {1}}, taken=set(), excluded=set())
+    assert rows == []
+    assert report["old_conflict"] == [(DAY, P1, D1), (DAY, P2, D1)]
+    assert report["reseated"] == []
+    rows, _ = place_links([CarpoolLink(DAY, D1, P1, 1)], occupied={(DAY, D1): {1}},
+                          taken=set(), excluded=set(), reseat_from=date.min)
+    assert [r.seat for r in rows] == [2]

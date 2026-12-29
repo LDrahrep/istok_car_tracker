@@ -532,12 +532,24 @@ def test_import_skips_rides_the_admin_removed():
     assert info["carpool_excluded"] == 1
 
 
-def test_import_reseats_instead_of_dropping_on_taken_seat():
+def test_import_reseats_instead_of_dropping_on_taken_seat(monkeypatch):
     """п.19: место 1 занято строкой бота — связь из снимка садится на место 2."""
+    from db import importer
     from db.importer import name_key
+    monkeypatch.setattr(importer, "RESEAT_FROM", date.min)
     db = FakeDB()
     db.manual_rows = [(date(2026, 10, 1), name_key("Aldar Rakshaev"), 777, 1)]
     info, db, _ = run(db=db)
     snap = [r for r in db.tables["carpool"].values() if r[-1] == "snapshot"]
     assert [r[3] for r in snap] == [2]
     assert len(info["carpool_reseated"]) == 1
+
+
+def test_import_leaves_old_days_as_they_were():
+    """Ревью 12/29: до RESEAT_FROM занятое место по-прежнему значит «не писать»."""
+    from db.importer import name_key
+    db = FakeDB()
+    db.manual_rows = [(date(2026, 10, 1), name_key("Aldar Rakshaev"), 777, 1)]
+    info, db, _ = run(db=db)
+    assert not [r for r in db.tables["carpool"].values() if r[-1] == "snapshot"]
+    assert info["carpool_reseated"] == []

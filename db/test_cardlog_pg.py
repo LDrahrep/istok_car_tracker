@@ -119,3 +119,22 @@ def test_morning_capture_is_not_the_evening_snapshot(conn):
 def test_failed_capture_does_not_count(conn):
     _run(conn, 21, 5, error="boom")
     assert not store.live_captured_on(D1)
+
+
+def test_rebuild_skips_rides_the_admin_removed(conn):
+    """Ревью 12/29: пересборка дня в 21:05 соблюдает снятия админа (п.18) так же,
+    как часовая пересборка, — иначе до следующего часа поездка возвращалась."""
+    conn.execute("INSERT INTO carpool_snapshot (snapshot_date, telegram_id, driver_name,"
+                 " passengers, source) VALUES (%s, 111, 'Ivan Ivanov', %s, 'live')",
+                 (D2, ["Aa Aa", "Bb Bb"]))
+    mirror.rebuild_day(D2)
+    ids = dict(conn.execute("SELECT full_name, id FROM person").fetchall())
+    conn.execute("INSERT INTO carpool_exclusion (ride_date, passenger_id, driver_id)"
+                 " VALUES (%s, %s, %s)", (D2, ids["Bb Bb"], ids["Ivan Ivanov"]))
+
+    info = mirror.rebuild_day(D2)
+
+    names = [r[0] for r in conn.execute(
+        "SELECT p.full_name FROM carpool c JOIN person p ON p.id = c.passenger_id"
+        " WHERE c.ride_date = %s", (D2,)).fetchall()]
+    assert names == ["Aa Aa"] and info["excluded"] == 1

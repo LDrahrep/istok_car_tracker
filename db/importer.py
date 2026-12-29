@@ -667,12 +667,20 @@ def build_carpool(
     return rows, bad
 
 
+# С какой даты связь на занятом месте пересаживается на свободное (п.19).
+# Раньше такая связь молча пропадала. Пересборка идёт по всей истории, и без
+# границы пересадка задним числом поменяла бы оплаченные периоды и уже
+# записанную сводку 12/21–12/27 (ревью 12/29) — старые дни остаются как были.
+RESEAT_FROM = date(2026, 12, 28)
+
+
 def place_links(
     links: Iterable[CarpoolLink],
     *,
     occupied: dict[tuple[date, int], set[int]],
     taken: set[tuple[date, int]],
     excluded: set[tuple[date, int, int]],
+    reseat_from: Optional[date] = None,
 ) -> tuple[list[CarpoolLink], dict[str, list]]:
     """Раскладывает собранные связи по местам с учётом того, что уже в базе.
 
@@ -683,9 +691,13 @@ def place_links(
 
     Раньше конфликт решал голый ON CONFLICT DO NOTHING: связь, упёршаяся в
     занятое место, пропадала без следа (п.19). Теперь она садится на
-    следующее свободное место, а в отчёт попадает каждый такой случай.
+    следующее свободное место, а в отчёт попадает каждый такой случай —
+    но только с `reseat_from` (по умолчанию RESEAT_FROM). Раньше этой даты
+    конфликт решается по-старому: связь не пишется (отчёт «old_conflict»).
     """
-    report: dict[str, list] = {"excluded": [], "manual": [], "reseated": [], "no_seat": []}
+    cutoff = RESEAT_FROM if reseat_from is None else reseat_from
+    report: dict[str, list] = {"excluded": [], "manual": [], "reseated": [], "no_seat": [],
+                               "old_conflict": []}
     seats = {k: set(v) for k, v in occupied.items()}
     placed: set[tuple[date, int]] = set(taken)
     rows: list[CarpoolLink] = []
@@ -699,6 +711,9 @@ def place_links(
             continue
         used = seats.setdefault((link.ride_date, link.driver_id), set())
         seat = link.seat
+        if seat in used and link.ride_date < cutoff:
+            report["old_conflict"].append((link.ride_date, link.passenger_id, link.driver_id))
+            continue
         if seat in used:
             free = [n for n in range(1, MAX_PASSENGERS + 1) if n not in used]
             if not free:
