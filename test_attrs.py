@@ -22,12 +22,13 @@ ROOT = Path(__file__).parent
 # или в тестах, в теле класса присваивания нет.
 INJECTED = {
     "BotHandlers": {"sheets", "config", "application"},
+    "HotelMixin": {"sheets", "config"},
     "SheetManager": set(),
 }
 
 
 def _class_nodes():
-    for name in ("sheets.py", "handlers.py"):
+    for name in ("sheets.py", "handlers.py", "hotel_handlers.py"):
         tree = ast.parse((ROOT / name).read_text(encoding="utf-8"))
         for node in tree.body:
             if isinstance(node, ast.ClassDef):
@@ -62,10 +63,22 @@ def _used(cls: ast.ClassDef) -> set[str]:
     }
 
 
+def _family(cls: ast.ClassDef, classes: dict[str, ast.ClassDef]) -> list[ast.ClassDef]:
+    """Класс с базами и наследниками из разобранных файлов: миксин
+    (HotelMixin) зовёт методы BotHandlers, а BotHandlers — методы миксина."""
+    bases = {b.id for b in cls.bases if isinstance(b, ast.Name)}
+    heirs = {n for n, c in classes.items()
+             if any(isinstance(b, ast.Name) and b.id == cls.name for b in c.bases)}
+    return [cls] + [classes[n] for n in sorted(bases | heirs) if n in classes]
+
+
 def test_every_self_attribute_exists():
     problems = []
-    for file_name, cls in _class_nodes():
-        missing = sorted(_used(cls) - _defined(cls))
+    nodes = list(_class_nodes())
+    classes = {cls.name: cls for _, cls in nodes}
+    for file_name, cls in nodes:
+        defined = set().union(*(_defined(c) for c in _family(cls, classes)))
+        missing = sorted(_used(cls) - defined)
         if missing:
             problems.append(f"{file_name}:{cls.name} → {missing}")
     assert not problems, "обращение к несуществующим атрибутам: " + "; ".join(problems)

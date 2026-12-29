@@ -601,3 +601,28 @@ CREATE TABLE IF NOT EXISTS tg_link_attempt (
     created_at  timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS tg_link_attempt_tg_idx ON tg_link_attempt (telegram_id, created_at);
+
+-- «🙋 Попроситься» (12/29): пассажир из отеля просит водителя своей смены
+-- взять его в машину, водитель отвечает «✅ Добавить» / «❌ Отказать» одним
+-- нажатием. Запрос живёт 24 часа, водителю одно напоминание через 6 часов.
+-- Лимиты (в db/hotels.py): 2 в ожидании, 5 в сутки, к отказавшему водителю —
+-- через 7 дней. Закрытые запросы не удаляются: видно, кто кого просил.
+CREATE TABLE IF NOT EXISTS ride_request (
+    id                bigserial   PRIMARY KEY,
+    passenger_id      bigint      NOT NULL REFERENCES person(id) ON DELETE CASCADE,
+    passenger_tg      bigint      NOT NULL,
+    driver_id         bigint      NOT NULL REFERENCES person(id) ON DELETE CASCADE,
+    driver_tg         bigint      NOT NULL,
+    status            text        NOT NULL DEFAULT 'pending'
+                                  CHECK (status IN ('pending', 'accepted', 'declined',
+                                                    'expired', 'canceled', 'failed')),
+    driver_message_id bigint,
+    created_at        timestamptz NOT NULL DEFAULT now(),
+    reminded_at       timestamptz,
+    answered_at       timestamptz
+);
+-- Один открытый запрос на пару: второе нажатие не плодит дубли.
+CREATE UNIQUE INDEX IF NOT EXISTS ride_request_open
+    ON ride_request (passenger_id, driver_id) WHERE status = 'pending';
+CREATE INDEX IF NOT EXISTS ride_request_passenger_idx ON ride_request (passenger_id, created_at);
+CREATE INDEX IF NOT EXISTS ride_request_pending_idx ON ride_request (created_at) WHERE status = 'pending';

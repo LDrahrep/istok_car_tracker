@@ -14,6 +14,7 @@ from telegram.error import TelegramError
 from telegram.ext import ContextTypes, ConversationHandler
 
 from config import Buttons
+from hotel_handlers import ST_HOTEL_PICK, ST_HOTEL_SITE, HotelMixin  # noqa: F401
 from i18n import t, button, set_user_lang, is_button
 from intent import parse_yes_no_intent
 from locales import LANGUAGE_NAMES
@@ -125,7 +126,7 @@ def _means_skip(text: str) -> bool:
     return bool(text) and not any(ch.isalnum() for ch in text)
 
 
-class BotHandlers:
+class BotHandlers(HotelMixin):
     def __init__(self, config, sheets):
         self.config = config
         self.sheets = sheets
@@ -846,9 +847,14 @@ class BotHandlers:
                 f"driver_tgid={tg_id} removed={shift_removed}", update,
             )
 
+        # Живёт в отеле Brownsville — под приглашением кнопка «🏨 Выбрать из
+        # отеля»; вписать имена руками можно по-прежнему.
+        offer = await self._driver_hotel_offer(tg_id)
+        context.user_data["ap_open"] = True
         await self._reply(
             update,
             prefix + t("passengers.enter", tg_id=tg_id),
+            **({"reply_markup": offer} if offer else {}),
         )
         return ST_ADD_PASSENGERS
 
@@ -906,8 +912,24 @@ class BotHandlers:
 
     async def add_passengers_input(self, update, context):
         tg_id = update.effective_user.id
+        if context.user_data.get("ap_open") is False:
+            # Приглашение уже закрыто выбором из отеля: этот текст — не имена.
+            context.user_data.pop("ap_open", None)
+            await self.unknown(update, context)
+            return ConversationHandler.END
         names = split_passenger_names(update.effective_message.text)
+        nxt, _added, _driver = await self._add_names(update, context, tg_id, names)
+        return nxt
 
+    async def _add_names(self, update, context, tg_id: int, names: list[str],
+                         source: str = "text"):
+        """Записать пассажиров водителю: проверка, слияние со списком, запись,
+        ответ водителю. Один путь для ручного ввода, выбора из отеля (source=
+        'hotel') и ответа на «🙋 Попроситься» (source='request').
+
+        → (следующее состояние диалога, кого добавили, имя водителя).
+        """
+        END = ConversationHandler.END
         valid, errors, warnings = self.sheets.validate_passengers(tg_id, names)
         # П.8: «давно без отметок» — пассажир вписан, это подсказка водителю,
         # а не отказ: ни в «Не добавлены», ни в админ-чат.
@@ -930,12 +952,12 @@ class BotHandlers:
                     update, text + "\n\n" + t("passengers.pick_suggestion", tg_id=tg_id),
                     reply_markup=self.kb_choices(options, tg_id),
                 )
-                return ST_ADD_PASSENGERS
+                return ST_ADD_PASSENGERS, [], None
             await self._reply(
                 update, text,
                 reply_markup=self.kb_main(update.effective_user.id),
             )
-            return ConversationHandler.END
+            return END, [], None
 
         # Нет новых валидных пассажиров — НЕ трогаем существующих
         if not valid:
@@ -946,13 +968,13 @@ class BotHandlers:
                 parts.append(t("passengers.pick_suggestion", tg_id=tg_id))
                 await self._reply(update, "\n\n".join(parts),
                                   reply_markup=self.kb_choices(options, tg_id))
-                return ST_ADD_PASSENGERS
+                return ST_ADD_PASSENGERS, [], None
             await self._reply(
                 update,
                 "\n\n".join(parts),
                 reply_markup=self.kb_main(update.effective_user.id),
             )
-            return ConversationHandler.END
+            return END, [], None
 
         driver = self.sheets.get_driver(tg_id)
         self.remember_role(tg_id, driver is not None)
@@ -1008,7 +1030,7 @@ class BotHandlers:
                 t("passengers.error", tg_id=tg_id),
                 reply_markup=self.kb_main(update.effective_user.id),
             )
-            return ConversationHandler.END
+            return END, [], None
 
         # Авто-отвязка: если этот водитель сам числился пассажиром у кого-то —
         # он «пересел за руль», убираем его из чужого карпула и уведомляем того водителя.
@@ -1060,8 +1082,11 @@ class BotHandlers:
                       f"\nNew: {', '.join(new_names)}")
         if threshold is not None:
             admin_text += f"\nПорог {threshold} набран — водителю сообщено"
-        await self.log_admin(context, "Passengers updated", admin_text, update)
-        return next_state
+        title = {"hotel": "Passengers updated 🏨 из отеля",
+                 "request": "Passengers updated 🙋 по запросу"}.get(source, "Passengers updated")
+        await self.log_admin(context, title, admin_text, update)
+        added = [n for n in new_names if n in merged and normalize_text(n) not in existing_norm]
+        return next_state, added, driver.name
 
     async def _send_threshold_notice(self, update, tg_id: int, name: str,
                                      before: int, after: int) -> Optional[int]:
@@ -1676,9 +1701,18 @@ class BotHandlers:
 
     async def find_driver_start(self, update, context):
         tg_id = update.effective_user.id
+        hotels = known = False
+        if await self._hotels_ready():
+            # Водитель или привязанный живёт в отеле Brownsville — сразу
+            # водители его отеля, потом обычный выбор по городу и штату.
+            hotels = True
+            nxt, known = await self._hotel_search_known(update, context)
+            if nxt is not None:
+                return nxt
         verified = context.bot_data.setdefault("verified_searchers", set())
         if tg_id in verified:
-            return await self._search_ask_mode(update, context)
+            return await self._search_ask_mode(update, context,
+                                               hotel_button=hotels and not known)
         await self._reply(update, t("search.ask_name", tg_id=tg_id))
         return ST_SEARCH_NAME
 
@@ -1693,16 +1727,24 @@ class BotHandlers:
             )
             return ConversationHandler.END
         context.bot_data.setdefault("verified_searchers", set()).add(tg_id)
+        if await self._hotels_ready():
+            # Brownsville: дальше объект и отель — и привязка аккаунта.
+            nxt = await self._hotel_identify_start(update, context, emp.name)
+            if nxt is not None:
+                return nxt
         return await self._search_ask_mode(update, context)
 
-    async def _search_ask_mode(self, update, context):
+    async def _search_ask_mode(self, update, context, text: Optional[str] = None,
+                               hotel_button: bool = False):
         tg_id = update.effective_user.id
+        rows = [[button("btn.by_city", tg_id), button("btn.by_state", tg_id)]]
+        if hotel_button:
+            rows.append([button("btn.by_hotel", tg_id)])
         kb = ReplyKeyboardMarkup(
-            [[button("btn.by_city", tg_id), button("btn.by_state", tg_id)],
-             [button("btn.cancel", tg_id)]],
+            rows + [[button("btn.cancel", tg_id)]],
             resize_keyboard=True, one_time_keyboard=True,
         )
-        await self._reply(update, t("search.choose_mode", tg_id=tg_id), reply_markup=kb)
+        await self._reply(update, text or t("search.choose_mode", tg_id=tg_id), reply_markup=kb)
         return ST_SEARCH_MODE
 
     async def search_mode(self, update, context):
@@ -1717,6 +1759,10 @@ class BotHandlers:
                 w in low for w in ("штат", "state", "estado", "shtat")):
             context.user_data["search_mode"] = "state"
             await self._reply(update, t("search.ask_state", tg_id=tg_id))
+        elif is_button(txt, "btn.by_hotel"):
+            # Чтобы показать отель, нужно знать, кто это: имя, потом объект.
+            await self._reply(update, t("search.ask_name", tg_id=tg_id))
+            return ST_SEARCH_NAME
         else:
             await self._reply(update, t("search.choose_mode", tg_id=tg_id))
             return ST_SEARCH_MODE
@@ -1733,7 +1779,8 @@ class BotHandlers:
         key = self._SHIFT_KEYS.get(shift)
         return t(key, tg_id=uid) if key else shift.to_display()
 
-    def _driver_card(self, d, viewer_id=None, taken: Optional[int] = None) -> str:
+    def _driver_card(self, d, viewer_id=None, taken: Optional[int] = None,
+                     show_phone: bool = True) -> str:
         """Карточка водителя в выдаче поиска.
 
         Показываем смену и свободные места: без них пассажир пишет тому, у
@@ -1765,7 +1812,9 @@ class BotHandlers:
         # Колонку телефона заполняют руками, и туда попадает что угодно —
         # у одного водителя там оказался список пассажиров. Показываем
         # только то, что разобралось как номер.
-        phone = normalize_phone(d.phone)
+        # В выдаче по отелю телефона нет (решение 12/29): соседям хватает
+        # t.me и кнопки «🙋 Попроситься».
+        phone = normalize_phone(d.phone) if show_phone else ""
         if phone:
             contact.append(f"📞 {phone}")
         parts.append(" · ".join(contact) if contact
@@ -3039,11 +3088,10 @@ class BotHandlers:
                 is_driver = False
 
         body = t("help.driver" if is_driver else "help.passenger", tg_id=uid)
-        text = "\n\n".join([
-            t("help.header", tg_id=uid),
-            body,
-            t("help.footer", tg_id=uid),
-        ])
+        blocks = [t("help.header", tg_id=uid), body]
+        if await self._hotels_ready():
+            blocks.append(t("help.hotels", tg_id=uid))
+        text = "\n\n".join(blocks + [t("help.footer", tg_id=uid)])
         await self._reply(update, text, reply_markup=self.kb_main(uid, is_driver))
 
     # ======================================================
