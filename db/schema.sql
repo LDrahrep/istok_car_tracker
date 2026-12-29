@@ -414,3 +414,190 @@ CREATE TABLE IF NOT EXISTS carpool_exclusion (
     excluded_at  timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (ride_date, passenger_id, driver_id)
 );
+
+-- ────────────────────────────────────────────────────────────────────────
+-- Отели (12/29). Кто где живёт — из таблицы «Hotels Brownsville»: лист
+-- Hotels, отели блоками по 9 колонок (# | название и адрес | type | room # |
+-- dates | status | car | notes), комната — две строки, во второй второй
+-- жилец. Нужно для поиска машины по отелю: соседи по отелю и смене —
+-- первые кандидаты ехать вместе. Лист правят руками каждый день, поэтому
+-- база держит копию с историей, а не ходит в лист на каждое нажатие.
+-- ────────────────────────────────────────────────────────────────────────
+CREATE TABLE IF NOT EXISTS hotel (
+    id         bigserial   PRIMARY KEY,
+    site_id    text        REFERENCES site(id),
+    name       text        NOT NULL,
+    address    text        NOT NULL DEFAULT '',
+    city       text        NOT NULL DEFAULT '',
+    -- Соседние отели — один район: в Harlingen три отеля стоят рядом
+    -- (4317/4319/4401 S Expressway 83), на South Padre четыре на Padre Blvd.
+    -- Поиск идёт сначала по отелю, потом по району. Район задаёт админ;
+    -- пустой — отель сам себе район.
+    area       text        NOT NULL DEFAULT '',
+    -- Заголовки блока в листе (нормализованные): по ним импорт узнаёт отель,
+    -- даже если в шапке поправили адрес или пробелы.
+    aliases    text[]      NOT NULL DEFAULT '{}',
+    is_active  boolean     NOT NULL DEFAULT true,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    UNIQUE (name, address)
+);
+
+-- Каждая синхронизация листа — строка: «откуда взялось проживание» и
+-- «сколько имён не сопоставилось» видно без логов Railway.
+CREATE TABLE IF NOT EXISTS hotel_import_run (
+    id          bigserial   PRIMARY KEY,
+    source      text        NOT NULL,
+    started_at  timestamptz NOT NULL DEFAULT now(),
+    finished_at timestamptz,
+    hotels      integer     NOT NULL DEFAULT 0,
+    stays       integer     NOT NULL DEFAULT 0,
+    matched     integer     NOT NULL DEFAULT 0,
+    unmatched   integer     NOT NULL DEFAULT 0,
+    error       text,
+    actor       text        NOT NULL DEFAULT ''
+);
+
+-- Одна строка — один жилец одной брони. Номера комнат повторяются (жильцы
+-- сменяют друг друга по датам), у части броней номера нет, поэтому ключ —
+-- отель + имя + комната + даты как в листе. Даты в листе бывают кривыми
+-- («12/00-01/10», «12/06-12/05»): сырая строка хранится всегда, check_in /
+-- check_out — только если разобрались. Строка, пропавшая из листа, не
+-- удаляется, а получает is_current = false: споры «жили вместе с 12/24»
+-- разбираются по истории.
+CREATE TABLE IF NOT EXISTS hotel_stay (
+    id           bigserial   PRIMARY KEY,
+    hotel_id     bigint      NOT NULL REFERENCES hotel(id),
+    room         text        NOT NULL DEFAULT '',
+    room_type    text        NOT NULL DEFAULT '',
+    -- Имя как в листе («ISNATOV NAVID», «Odil Yusupov dad») и ключ того же
+    -- вида, что person.name_key, — после чистки приписок.
+    raw_name     text        NOT NULL,
+    name_key     text        NOT NULL,
+    person_id    bigint      REFERENCES person(id) ON DELETE SET NULL,
+    -- key — совпал name_key; map — по hotel_name_map; manual — поставил админ.
+    match_method text        NOT NULL DEFAULT 'none'
+                             CHECK (match_method IN ('key', 'map', 'manual', 'none')),
+    dates_raw    text        NOT NULL DEFAULT '',
+    check_in     date,
+    check_out    date,
+    status       text        NOT NULL DEFAULT 'unknown'
+                             CHECK (status IN ('active', 'upcoming', 'canceled', 'unknown')),
+    has_car      boolean,
+    notes        text        NOT NULL DEFAULT '',
+    -- Ячейка первой строки комнаты в последнем импорте (например «J12»):
+    -- соседи по комнате — одинаковый booking_ref. Меняется, когда в лист
+    -- вставляют строки, поэтому в ключ не входит.
+    booking_ref  text        NOT NULL DEFAULT '',
+    slot         smallint    NOT NULL DEFAULT 1,
+    source_cell  text        NOT NULL DEFAULT '',
+    is_current   boolean     NOT NULL DEFAULT true,
+    first_run_id bigint      REFERENCES hotel_import_run(id),
+    last_run_id  bigint      REFERENCES hotel_import_run(id),
+    created_at   timestamptz NOT NULL DEFAULT now(),
+    updated_at   timestamptz NOT NULL DEFAULT now(),
+    UNIQUE (hotel_id, name_key, room, dates_raw)
+);
+CREATE INDEX IF NOT EXISTS hotel_stay_person_idx ON hotel_stay (person_id) WHERE is_current;
+CREATE INDEX IF NOT EXISTS hotel_stay_hotel_idx ON hotel_stay (hotel_id) WHERE is_current;
+CREATE INDEX IF NOT EXISTS hotel_stay_key_idx ON hotel_stay (name_key);
+
+-- Имена из листа отелей, которые не совпали с person сами («ISNATOV NAVID»
+-- при Ismatov Navid в табеле). Админ сопоставляет один раз — следующие
+-- импорты берут отсюда. person_id NULL — «не сотрудник, не сопоставлять».
+CREATE TABLE IF NOT EXISTS hotel_name_map (
+    name_key  text        PRIMARY KEY,
+    raw_name  text        NOT NULL,
+    person_id bigint      REFERENCES person(id) ON DELETE CASCADE,
+    mapped_by text        NOT NULL DEFAULT '',
+    mapped_at timestamptz NOT NULL DEFAULT now()
+);
+
+-- Живая ли бронь на дату. Продления в листе не отмечают: на 12/29 у 52
+-- жильцов (почти все Candlewood, «11/29-12/14») статус Active, а выезд прошёл,
+-- и 43 из них в этот день ездили в карточках. Поэтому у Active дата выезда —
+-- не конец: бронь живёт ещё 21 день, пока админ не поправит лист (такие
+-- брони каждый день идут ему в отчёт). У остальных статусов решают даты.
+CREATE OR REPLACE FUNCTION stay_is_live(s hotel_stay, p_day date)
+RETURNS boolean LANGUAGE sql IMMUTABLE AS $$
+    SELECT s.is_current AND s.status <> 'canceled'
+       AND (s.check_in IS NULL OR s.check_in <= p_day)
+       AND (s.check_out IS NULL
+            OR s.check_out >= p_day - CASE WHEN s.status = 'active' THEN 21 ELSE 0 END)
+$$;
+
+-- Где человек живёт на дату: живая бронь с самым поздним заездом
+-- (переехал — новая бронь). Дату передаёт бот (местную): сервер в UTC.
+CREATE OR REPLACE FUNCTION person_stay(p_person bigint, p_day date)
+RETURNS SETOF hotel_stay LANGUAGE sql STABLE AS $$
+    SELECT s.* FROM hotel_stay s
+    WHERE s.person_id = p_person AND stay_is_live(s, p_day)
+    ORDER BY s.check_in DESC NULLS LAST, s.id DESC
+    LIMIT 1
+$$;
+
+-- Соседи для поиска машины: кто живёт на дату рядом с человеком.
+-- rank 1 — та же комната, 2 — тот же отель, 3 — другой отель того же района.
+-- Смену, «уже у водителя» и запреты бот проверяет сам: ему нужно не только
+-- отсеять человека, но и объяснить почему. Номер комнаты — для админа,
+-- людям его не показываем.
+CREATE OR REPLACE FUNCTION hotel_neighbors(p_person bigint, p_day date)
+RETURNS TABLE (person_id bigint, full_name text, shift text,
+               hotel_id bigint, room text, rank integer)
+LANGUAGE sql STABLE AS $$
+    WITH me AS (
+        SELECT s.hotel_id, s.booking_ref, NULLIF(h.area, '') AS area
+        FROM person_stay(p_person, p_day) s JOIN hotel h ON h.id = s.hotel_id
+    ), cur AS (
+        SELECT DISTINCT ON (s.person_id) s.person_id, s.hotel_id, s.room, s.booking_ref
+        FROM hotel_stay s
+        WHERE s.person_id IS NOT NULL AND s.person_id <> p_person
+          AND stay_is_live(s, p_day)
+        ORDER BY s.person_id, s.check_in DESC NULLS LAST, s.id DESC
+    )
+    SELECT c.person_id, p.full_name, p.shift, c.hotel_id, c.room,
+           CASE WHEN c.hotel_id = me.hotel_id AND me.booking_ref <> ''
+                     AND c.booking_ref = me.booking_ref THEN 1
+                WHEN c.hotel_id = me.hotel_id THEN 2
+                ELSE 3 END AS rank
+    FROM cur c
+    JOIN person p ON p.id = c.person_id
+    JOIN hotel oh ON oh.id = c.hotel_id
+    CROSS JOIN me
+    WHERE c.hotel_id = me.hotel_id OR (me.area IS NOT NULL AND oh.area = me.area)
+    ORDER BY rank, p.full_name
+$$;
+
+-- Кто стоит за Telegram-аккаунтом, если он не водитель. person.telegram_id
+-- ведёт импорт листа drivers, поэтому привязка пассажира — отдельно. Бот
+-- привязывает только после проверки: человек сам выбирает свой отель, и он
+-- совпал с бронью (hotel_check), пришёл по QR-ссылке своего отеля (deeplink),
+-- поделился номером (contact) или привязал админ. Один аккаунт — один
+-- человек и наоборот: чужим именем нельзя открыть чужой отель и соседей.
+-- Отозванная привязка остаётся строкой — видно, кто кем назывался.
+CREATE TABLE IF NOT EXISTS tg_link (
+    id           bigserial   PRIMARY KEY,
+    telegram_id  bigint      NOT NULL,
+    person_id    bigint      NOT NULL REFERENCES person(id) ON DELETE CASCADE,
+    method       text        NOT NULL
+                             CHECK (method IN ('hotel_check', 'deeplink', 'contact', 'admin')),
+    confirmed_at timestamptz NOT NULL DEFAULT now(),
+    confirmed_by text        NOT NULL DEFAULT '',
+    revoked_at   timestamptz,
+    revoked_by   text        NOT NULL DEFAULT ''
+);
+CREATE UNIQUE INDEX IF NOT EXISTS tg_link_tg_live ON tg_link (telegram_id) WHERE revoked_at IS NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS tg_link_person_live ON tg_link (person_id) WHERE revoked_at IS NULL;
+
+-- Попытки назваться: для лимитов (не больше 3 разных имён и 2 промахов с
+-- отелем за сутки) и чтобы админ видел, кто кем пытался назваться.
+CREATE TABLE IF NOT EXISTS tg_link_attempt (
+    id          bigserial   PRIMARY KEY,
+    telegram_id bigint      NOT NULL,
+    person_id   bigint      REFERENCES person(id) ON DELETE SET NULL,
+    typed       text        NOT NULL DEFAULT '',
+    result      text        NOT NULL
+                            CHECK (result IN ('confirmed', 'wrong_hotel', 'not_me',
+                                              'not_found', 'conflict', 'limit')),
+    created_at  timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS tg_link_attempt_tg_idx ON tg_link_attempt (telegram_id, created_at);
