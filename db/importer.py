@@ -46,6 +46,10 @@ SITE_SUFFIX_RE = _site_re(SITE_ALIASES, anchored=True)
 # («09142026-09202026», «8/17/2026-8/23/2026»), поэтому ловим весь кусок
 # целиком и разбираем его цифрами, а не группами регекспа — см. _split_range.
 WEEK_RANGE_RE = re.compile(r"\d[\d/.\-]{7,24}\d")
+# Тот же диапазон с разделителями: «12/1/2026-12/7/2026». Разделители
+# снимают неоднозначность «1212026» (12/1 или 1/21), поэтому читаем как есть.
+SLASHED_RANGE_RE = re.compile(
+    r"(\d{1,2})[/.](\d{1,2})[/.](\d{4})\s*-\s*\d{1,2}[/.]\d{1,2}[/.]\d{4}")
 
 # Листы, которые заканчиваются на название объекта, но табелями не являются.
 NOT_TIMESHEETS = {"drivers", "drivers_passengers", "employees",
@@ -169,29 +173,44 @@ def _split_range(digits: str) -> list[tuple[str, str]]:
     return [(digits[:c], digits[c:]) for c in cuts]
 
 
-def week_dates_from_name(sheet_name: str) -> Optional[list[date]]:
-    """Семь дат из имени листа вида 09142026-09202026.
+def week_dates_from_name(sheet_name: str, today: Optional[date] = None) -> Optional[list[date]]:
+    """Семь дат из имени листа вида 09142026-09202026 или 12/1/2026-12/7/2026.
 
     Имя приоритетнее строки 1: шапки часто копируют с чужой недели, и тогда
     даты в них врут. Конечная дата диапазона используется как проверка —
     если она ровно на шесть дней позже начальной, разбор почти наверняка
     верный; это снимает часть неоднозначности формата.
+
+    Со слэшами (точками) даты читаются как записаны. Из одних цифр бывает
+    несколько равноправных разборов («1012026» — 10/1 или 1/1); тогда берётся
+    ближайший к `today`: табель импортируют вскоре после недели.
     """
-    m = WEEK_RANGE_RE.search(str(sheet_name or ""))
+    name = str(sheet_name or "")
+    m = SLASHED_RANGE_RE.search(name)
+    if m:
+        start = _valid((int(m.group(3)), int(m.group(1)), int(m.group(2))))
+        if start:
+            return [start + timedelta(days=i) for i in range(7)]
+    m = WEEK_RANGE_RE.search(name)
     if not m:
         return None
     digits = re.sub(r"\D", "", m.group(0))
 
+    matched: list[date] = []
     fallback: Optional[date] = None
     for start_tok, end_tok in _split_range(digits):
         starts = [d for d in map(_valid, _month_day_candidates(start_tok)) if d]
         ends = [d for d in map(_valid, _month_day_candidates(end_tok)) if d]
         for start in starts:
-            if any((end - start).days == 6 for end in ends):
-                return [start + timedelta(days=i) for i in range(7)]
+            if any((end - start).days == 6 for end in ends) and start not in matched:
+                matched.append(start)
         if fallback is None and starts:
             fallback = starts[0]
 
+    if matched:
+        ref = today or date.today()
+        best = min(matched, key=lambda d: abs((d - ref).days))
+        return [best + timedelta(days=i) for i in range(7)]
     if fallback is None:
         return None
     return [fallback + timedelta(days=i) for i in range(7)]
@@ -646,6 +665,67 @@ def build_carpool(
                 rows.append(CarpoolLink(ride_date, driver_id, pid, seat))
 
     return rows, bad
+
+
+# С какой даты связь на занятом месте пересаживается на свободное (п.19).
+# Раньше такая связь молча пропадала. Пересборка идёт по всей истории, и без
+# границы пересадка задним числом поменяла бы оплаченные периоды и уже
+# записанную сводку 12/21–12/27 (ревью 12/29) — старые дни остаются как были.
+RESEAT_FROM = date(2026, 12, 28)
+
+
+def place_links(
+    links: Iterable[CarpoolLink],
+    *,
+    occupied: dict[tuple[date, int], set[int]],
+    taken: set[tuple[date, int]],
+    excluded: set[tuple[date, int, int]],
+    reseat_from: Optional[date] = None,
+) -> tuple[list[CarpoolLink], dict[str, list]]:
+    """Раскладывает собранные связи по местам с учётом того, что уже в базе.
+
+    `occupied` — занятые места (дата, водитель) → {места} строками bot/admin,
+    `taken` — (дата, пассажир) с такими строками, `excluded` — поездки
+    (дата, пассажир, водитель), которые админ снял и пересборка не должна
+    возвращать (п.18).
+
+    Раньше конфликт решал голый ON CONFLICT DO NOTHING: связь, упёршаяся в
+    занятое место, пропадала без следа (п.19). Теперь она садится на
+    следующее свободное место, а в отчёт попадает каждый такой случай —
+    но только с `reseat_from` (по умолчанию RESEAT_FROM). Раньше этой даты
+    конфликт решается по-старому: связь не пишется (отчёт «old_conflict»).
+    """
+    cutoff = RESEAT_FROM if reseat_from is None else reseat_from
+    report: dict[str, list] = {"excluded": [], "manual": [], "reseated": [], "no_seat": [],
+                               "old_conflict": []}
+    seats = {k: set(v) for k, v in occupied.items()}
+    placed: set[tuple[date, int]] = set(taken)
+    rows: list[CarpoolLink] = []
+    for link in links:
+        key = (link.ride_date, link.passenger_id)
+        if (link.ride_date, link.passenger_id, link.driver_id) in excluded:
+            report["excluded"].append((link.ride_date, link.passenger_id, link.driver_id))
+            continue
+        if key in placed:
+            report["manual"].append((link.ride_date, link.passenger_id, link.driver_id))
+            continue
+        used = seats.setdefault((link.ride_date, link.driver_id), set())
+        seat = link.seat
+        if seat in used and link.ride_date < cutoff:
+            report["old_conflict"].append((link.ride_date, link.passenger_id, link.driver_id))
+            continue
+        if seat in used:
+            free = [n for n in range(1, MAX_PASSENGERS + 1) if n not in used]
+            if not free:
+                report["no_seat"].append((link.ride_date, link.passenger_id, link.driver_id))
+                continue
+            report["reseated"].append(
+                (link.ride_date, link.passenger_id, link.driver_id, seat, free[0]))
+            seat = free[0]
+        used.add(seat)
+        placed.add(key)
+        rows.append(CarpoolLink(link.ride_date, link.driver_id, link.passenger_id, seat))
+    return rows, report
 
 
 def suspicious_sheets(titles: Iterable[str],

@@ -27,6 +27,7 @@ from .importer import (
     week_dates_from_name,
     PersonRow,
     build_carpool,
+    place_links,
     build_people,
     is_timesheet,
     suspicious_sheets,
@@ -308,9 +309,28 @@ def import_roster(sheets, *, drivers_sheet: str,
                 links, link_problems = build_carpool(day_cards(cur), ids, by_tgid)
                 cur.execute("DELETE FROM carpool WHERE source = 'snapshot'")
                 kept_manual = _count(cur, "carpool")
+                # Места и пассажиры, занятые строками bot/admin, и поездки,
+                # снятые админом (п.18): пересборка их не трогает, а связь на
+                # занятом месте пересаживает на свободное (п.19), не теряет.
+                cur.execute("SELECT ride_date, driver_id, passenger_id, seat FROM carpool")
+                occupied: dict = {}
+                taken: set = set()
+                for ride_date, driver_id, passenger_id, seat in cur.fetchall():
+                    occupied.setdefault((ride_date, driver_id), set()).add(seat)
+                    taken.add((ride_date, passenger_id))
+                cur.execute(
+                    "SELECT ride_date, passenger_id, driver_id FROM carpool_exclusion")
+                excluded = {tuple(r) for r in cur.fetchall()}
+                placed, placement = place_links(
+                    links, occupied=occupied, taken=taken, excluded=excluded)
+                key_by_id = {v: k for k, v in ids.items()}
+                link_problems["no_seat"] = [
+                    (d, key_by_id.get(p, p), key_by_id.get(drv, drv))
+                    for d, p, drv in placement["no_seat"]
+                ]
                 cur.executemany(CARPOOL_INSERT, [
                     (l.ride_date, l.driver_id, l.passenger_id, l.seat)
-                    for l in links
+                    for l in placed
                 ])
                 after_carpool = _count(cur, "carpool")
 
@@ -378,6 +398,8 @@ def import_roster(sheets, *, drivers_sheet: str,
         "carpool_written": after_carpool - kept_manual,
         "carpool_total": after_carpool,
         "carpool_problems": link_problems,
+        "carpool_excluded": len(placement["excluded"]),
+        "carpool_reseated": placement["reseated"],
         "skipped_sheets": skipped,
         "renamed": renamed,
         "unknown_names": unknown,
@@ -464,6 +486,22 @@ def merge_people(old_name: str, new_name: str) -> dict:
             )
             moved["as_passenger"] = cur.rowcount
 
+            # Снятые админом поездки старого написания (п.18) переходят на
+            # новое: иначе CASCADE при удалении старой записи их сотрёт, и
+            # импорт вернёт поездку, снятую вручную.
+            cur.execute(
+                "INSERT INTO carpool_exclusion"
+                " (ride_date, passenger_id, driver_id, excluded_by, reason, excluded_at)"
+                " SELECT ride_date,"
+                "   CASE WHEN passenger_id = %s THEN %s ELSE passenger_id END,"
+                "   CASE WHEN driver_id = %s THEN %s ELSE driver_id END,"
+                "   excluded_by, reason, excluded_at"
+                " FROM carpool_exclusion WHERE passenger_id = %s OR driver_id = %s"
+                " ON CONFLICT DO NOTHING",
+                (old_id, new_id, old_id, new_id, old_id, old_id),
+            )
+            exclusions_moved = cur.rowcount
+
             # telegram_id уникален: снять со старой записи нужно ДО того, как
             # ставить на новую, иначе обе держат его одновременно.
             if old_row[3] is not None:
@@ -478,7 +516,7 @@ def merge_people(old_name: str, new_name: str) -> dict:
 
     dropped = {k: before[k] - moved[k] for k in moved}
     return {"ok": True, "old": old_row[2], "new": new_row[2],
-            "moved": moved, "dropped": dropped}
+            "moved": moved, "dropped": dropped, "exclusions_moved": exclusions_moved}
 
 
 def rename_site(old_id: str, new_id: str, new_name: Optional[str] = None) -> dict:
@@ -540,6 +578,8 @@ def rename_site(old_id: str, new_id: str, new_name: Optional[str] = None) -> dic
             if new_name:
                 cur.execute("UPDATE site SET name = %s WHERE id = %s", (new_name, new_id))
 
+            # Отели объекта переезжают вместе с ним: иначе ссылка не даст удалить старый.
+            cur.execute("UPDATE hotel SET site_id = %s WHERE site_id = %s", (new_id, old_id))
             cur.execute("DELETE FROM site WHERE id = %s", (old_id,))
             cur.execute(
                 "INSERT INTO audit_log (actor, action, subject, details)"

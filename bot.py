@@ -47,6 +47,8 @@ from handlers import (
     ST_LEAVE_CONFIRM,
     ST_DRIVER_PHONE,
     ST_DRIVER_NAME_CONFIRM,
+    ST_HOTEL_SITE,
+    ST_HOTEL_PICK,
 )
 
 logging.basicConfig(level=logging.INFO)
@@ -184,6 +186,12 @@ def build_app():
             payload = f"[callback] {update.callback_query.data}"
         else:
             payload = "[non-text update]"
+        # Выбранный отель — ответ на проверку личности: в логах Railway его
+        # не держим (ревью 12/29).
+        hs = (context.user_data or {}).get("hs") if context.user_data is not None else None
+        if isinstance(hs, dict) and payload.strip().casefold() in {
+                str(k).casefold() for k in (hs.get("hotels") or {})}:
+            payload = "[hotel choice]"
 
         logger.info(
             "INCOMING uid=%s username=@%s name=%s chat_id=%s chat_type=%s payload=%r",
@@ -283,6 +291,13 @@ def build_app():
             ST_SEARCH_VALUE: [
                 MessageHandler(filters.TEXT & ~filters.COMMAND & not_menu, handlers.search_value)
             ],
+            # Отели (Brownsville): объект, потом свой отель — проверка личности.
+            ST_HOTEL_SITE: [
+                MessageHandler(filters.TEXT & ~filters.COMMAND & not_menu, handlers.hotel_site)
+            ],
+            ST_HOTEL_PICK: [
+                MessageHandler(filters.TEXT & ~filters.COMMAND & not_menu, handlers.hotel_pick)
+            ],
             ST_DRIVER_PHONE: [
                 MessageHandler(filters.TEXT & ~filters.COMMAND & not_menu, handlers.become_driver_phone)
             ],
@@ -348,6 +363,7 @@ def build_app():
     app.add_handler(CommandHandler("unlink", handlers.unlink_command, block=False))
     app.add_handler(CommandHandler("block", handlers.block_command, block=False))
     app.add_handler(CommandHandler("allow", handlers.allow_command, block=False))
+    app.add_handler(CommandHandler("tg_unlink", handlers.tg_unlink_command, block=False))
     app.add_handler(CommandHandler("db_status", handlers.db_status_command, block=False))
     app.add_handler(CommandHandler("db_capture", handlers.db_capture_command, block=False))
     app.add_handler(CommandHandler("db_backfill", handlers.db_backfill_command, block=False))
@@ -365,6 +381,10 @@ def build_app():
     app.add_handler(CallbackQueryHandler(
         handlers.language_chosen, pattern=f"^lang:({'|'.join(LOCALES)})$",
     ))
+    # Инлайн-кнопки отелей: выбор пассажиров водителем (hp), «🙋 Попроситься»
+    # (rq), ответ водителя (ra), «🙅 Я с ним не езжу» (hn). Вне диалога: кнопка
+    # работает и после того, как диалог закрылся или истёк.
+    app.add_handler(CallbackQueryHandler(handlers.hotel_callback, pattern=r"^(hp|rq|ra|hn):"))
 
     pending_weekly_filter = _PendingWeeklyFilter(config.STATE_FILE)
     app.add_handler(MessageHandler(
@@ -436,6 +456,15 @@ def build_app():
             name="hourly_roster_sync",
         )
         logger.info("Синхронизация ростера включена (каждый час)")
+
+        # «🙋 Попроситься»: напоминание водителю через 6 часов, закрытие
+        # через сутки. Пока отели не загружены, задача ничего не делает.
+        app.job_queue.run_repeating(
+            handlers.hotel_requests_job,
+            interval=_dt.timedelta(minutes=15),
+            first=_dt.timedelta(minutes=7),
+            name="hotel_ride_requests",
+        )
 
     return app
 

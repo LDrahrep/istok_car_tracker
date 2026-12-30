@@ -101,3 +101,17 @@ def test_schema_widens_old_four_seat_check(db):
     assert ("Ivan Ivanov", 6, "admin") in _rows(db)
     with pytest.raises(psycopg.errors.CheckViolation):
         _admin_row(db, "Samat Choibekov", 7)
+
+
+def test_refusal_is_found_later_by_the_refused_name(db):
+    """П.16: когда человека вносят в список, по журналу находим водителей,
+    которым бот в нём отказал."""
+    from models import Reason
+
+    assert mirror.log_refusal(TG, "Vadzim Papko", ["Timur Aidaraliev"], [
+        Reason("passenger_warning.not_found", {"name": "Timur Aidaraliev"})]) is True
+    rows = db.execute(
+        "SELECT actor, subject, details->>'telegram_id' FROM audit_log"
+        " WHERE action = 'passengers_refused' AND details->'input' ? %s",
+        ("Timur Aidaraliev",)).fetchall()
+    assert rows == [("bot", "Vadzim Papko", str(TG))]

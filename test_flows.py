@@ -124,6 +124,58 @@ def test_refusals_reach_the_admin_chat(state):
     assert any("Brenda Neary" in text for _, text in admin)
 
 
+def _capture_refusals(monkeypatch):
+    from db import mirror
+    saved = []
+    monkeypatch.setattr(mirror, "log_refusal",
+                        lambda tg, name, names, reasons: saved.append(
+                            (tg, name, list(names), [r.code for r in reasons])) or True)
+    return saved
+
+
+def test_refusals_are_saved_for_later_lookup(state, monkeypatch):
+    """П.16: отказ остаётся в audit_log — когда человека внесут в список,
+    одним запросом найдём водителей, которым он был нужен."""
+    path, _ = state
+    saved = _capture_refusals(monkeypatch)
+    sheets = _Sheets(get_driver=lambda tg: DRIVER, validate_passengers=lambda tg, names: (
+        [], [Reason("validate.nobody_added")],
+        [Reason("passenger_warning.not_found", {"name": "Brenda Neary"})]))
+    h, _, _ = _bot(path, sheets)
+
+    asyncio.run(h.add_passengers_input(_update("Brenda Neary"), _ctx()))
+
+    assert saved == [(DRIVER_ID, "Aldar Rakshaev", ["Brenda Neary"],
+                      ["passenger_warning.not_found"])]
+
+
+def test_refusal_is_answered_even_if_the_driver_name_is_unreadable(state, monkeypatch):
+    path, _ = state
+    saved = _capture_refusals(monkeypatch)
+
+    def broken(tg):
+        raise RuntimeError("sheets down")
+    sheets = _Sheets(get_driver=broken, validate_passengers=lambda tg, names: (
+        [], [Reason("validate.nobody_added")],
+        [Reason("passenger_warning.not_found", {"name": "Brenda Neary"})]))
+    h, replies, _ = _bot(path, sheets)
+
+    asyncio.run(h.add_passengers_input(_update("Brenda Neary"), _ctx()))
+
+    assert saved and saved[0][1] == "" and replies, "отказ сохранён, водителю ответили"
+
+
+def test_accepted_passengers_leave_no_refusal_record(state, monkeypatch):
+    path, _ = state
+    saved = _capture_refusals(monkeypatch)
+    writes = []
+    h, _, _ = _bot(path, _saving_sheets(writes))
+
+    asyncio.run(h.add_passengers_input(_update("Ivan Ivanov"), _ctx()))
+
+    assert saved == []
+
+
 # ───────────── правка списка засчитывается как ответ ─────────────
 
 def _saving_sheets(writes):
@@ -934,3 +986,19 @@ def test_leave_start_without_telegram_match_asks_name(state):
 
     assert nxt == H.ST_LEAVE_NAME
     assert replies[-1][0] == t("leave.ask_name", tg_id=PASSENGER_ID)
+
+
+# ───────────── отказ по смене: не брать однофамильца (п.17) ─────────────
+# 12/16 Abdusalomi Jumazoda получил отказ «другая смена» на своих настоящих
+# пассажиров и через минуту вписал ночных однофамильцев (Khalim Ibragimov,
+# Manuchekhr Nuraliev) — дни ушли бы чужим людям.
+SAME_SURNAME = {"ru": "однофамил", "en": "same surname", "es": "mismo apellido",
+                "uz": "familiyadosh", "tg": "ҳамфамилия"}
+
+
+@pytest.mark.parametrize("lang", sorted(LOCALES))
+def test_wrong_shift_refusal_warns_against_a_namesake(lang):
+    text = t("passenger_warning.wrong_shift", lang=lang, name="Emomali Nuraliev",
+             driver_shift="Night", passenger_shift="Day")
+    assert SAME_SURNAME[lang] in text.lower(), text
+    assert "@ldrahrep" in text and "Emomali Nuraliev" in text and "{" not in text

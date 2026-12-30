@@ -183,6 +183,45 @@ def log_card_write(tg_id: int, driver_name: str, before: Iterable[str],
         return False
 
 
+# ─────────────────── отказы при добавлении пассажиров (п.16) ───────────────────
+# Отказ уходил только в админ-чат Telegram. 12/13 после внесения 36 новых
+# Brownsville (Car Bot 2125–2160) нельзя было найти, кому из водителей написать
+# «теперь можно добавить». В audit_log их находит один запрос по details->'input'.
+
+REFUSAL_AUDIT = """
+INSERT INTO audit_log (actor, action, subject, details)
+VALUES (%s, 'passengers_refused', %s, %s::jsonb)
+"""
+
+
+def log_refusal(tg_id: int, driver_name: str, names: Iterable[str],
+                reasons: Iterable, *, actor: str = "bot") -> bool:
+    """Записать отказ в audit_log: ввод водителя и коды причин с подстановками.
+
+    Ошибки проглатываются — след не должен мешать ответу водителю.
+    """
+    from . import store
+
+    reasons = [{"code": r.code, "params": dict(r.params)} for r in reasons or []]
+    if not reasons:
+        return False
+    try:
+        if not store.enabled():
+            return False
+        with store._connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute(REFUSAL_AUDIT, (
+                    actor, (driver_name or "").strip() or str(tg_id),
+                    json.dumps({"telegram_id": tg_id, "input": list(names or []),
+                                "reasons": reasons}, ensure_ascii=False),
+                ))
+            conn.commit()
+        return True
+    except Exception as exc:  # noqa: BLE001
+        logger.error("refusal trace: %s — %s", driver_name or tg_id, exc)
+        return False
+
+
 def diff_states(sheet: dict[int, list[str]],
                 db: dict[int, list[str]]) -> dict[str, list]:
     """Сравнить состав карпулов в таблице и в базе.
@@ -259,7 +298,7 @@ def rebuild_day(day: Optional[date] = None) -> dict:
     позже снимка, свежее — ON CONFLICT DO NOTHING оставит его на месте.
     """
     from .cardlog import day_cards
-    from .importer import HISTORY_DAYS, build_carpool, name_key
+    from .importer import HISTORY_DAYS, build_carpool, name_key, place_links
     from .capture import today_in_business_tz
     from .store import _connect, enabled
 
@@ -325,6 +364,21 @@ def rebuild_day(day: Optional[date] = None) -> dict:
                 "DELETE FROM carpool WHERE ride_date = %s AND source = 'snapshot'",
                 (day,),
             )
+            # Те же правила, что у часовой пересборки (пп. 18–19): снятые админом
+            # поездки не возвращаются, связь на занятом месте пересаживается.
+            # Без этого после 21:05 до следующего часа в базе были другие числа.
+            cur.execute("SELECT driver_id, passenger_id, seat FROM carpool"
+                        " WHERE ride_date = %s", (day,))
+            occupied: dict = {}
+            taken: set = set()
+            for driver_id, passenger_id, seat in cur.fetchall():
+                occupied.setdefault((day, driver_id), set()).add(seat)
+                taken.add((day, passenger_id))
+            cur.execute("SELECT ride_date, passenger_id, driver_id FROM carpool_exclusion"
+                        " WHERE ride_date = %s", (day,))
+            excluded = {tuple(r) for r in cur.fetchall()}
+            links, placement = place_links(links, occupied=occupied, taken=taken,
+                                           excluded=excluded)
             cur.executemany(
                 "INSERT INTO carpool (ride_date, driver_id, passenger_id, seat,"
                 " source) VALUES (%s, %s, %s, %s, 'snapshot')"
@@ -339,4 +393,5 @@ def rebuild_day(day: Optional[date] = None) -> dict:
 
     return {"enabled": True, "day": day, "drivers": len(snapshots),
             "written": len(links), "total": total,
-            "unresolved": sum(len(v) for v in problems.values())}
+            "unresolved": sum(len(v) for v in problems.values()),
+            "excluded": len(placement["excluded"]), "reseated": len(placement["reseated"])}

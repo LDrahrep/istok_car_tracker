@@ -10,7 +10,8 @@ ROOT = Path(__file__).parent
 ALL_LOCALES = (("ru", ru), ("en", en), ("es", es), ("tg", tg), ("uz", uz))
 TRANSLATIONS = ALL_LOCALES[1:]  # всё, что сверяется с русским
 LOCALE_FILES = tuple(f"locales/{name}.py" for name, _ in ALL_LOCALES)
-SOURCES = ["handlers.py", "bot.py", "weekly.py", "report.py", "i18n.py", "sheets.py"]
+SOURCES = ["handlers.py", "bot.py", "weekly.py", "report.py", "i18n.py", "sheets.py",
+           "hotel_handlers.py"]
 
 # Ключи, собираемые динамически (t(key) с переменной) — проверить статикой
 # нельзя, перечисляем явно.
