@@ -239,7 +239,6 @@ def build_app():
     re_language          = f"^({button_regex('btn.language')})$"
     re_leave_carpool     = f"^({button_regex('btn.leave_carpool')})$"
     re_find_driver       = f"^({button_regex('btn.find_driver')})$"
-    re_search_mode       = f"^({button_regex('btn.by_city', 'btn.by_state')})$"
     re_yes_no            = f"^({button_regex('btn.yes', 'btn.no')})$"
 
     # Кнопки меню-действий: на текстовых шагах их НЕ глотаем как ввод, а даём
@@ -285,11 +284,13 @@ def build_app():
             ST_SEARCH_NAME: [
                 MessageHandler(filters.TEXT & ~filters.COMMAND & not_menu, handlers.search_name)
             ],
+            # «По городу / по штату» убраны 12/30; диалог переживает рестарт —
+            # застрявшие на этих шагах выходят в меню.
             ST_SEARCH_MODE: [
-                MessageHandler(filters.TEXT & ~filters.COMMAND & not_menu, handlers.search_mode)
+                MessageHandler(filters.TEXT & ~filters.COMMAND & not_menu, handlers.search_gone)
             ],
             ST_SEARCH_VALUE: [
-                MessageHandler(filters.TEXT & ~filters.COMMAND & not_menu, handlers.search_value)
+                MessageHandler(filters.TEXT & ~filters.COMMAND & not_menu, handlers.search_gone)
             ],
             # Отели (Brownsville): объект, потом свой отель — проверка личности.
             ST_HOTEL_SITE: [

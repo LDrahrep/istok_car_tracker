@@ -85,12 +85,12 @@ def test_tajik_is_not_left_in_russian():
 ASKS_FOR_INPUT = (
     "driver.enter_name", "driver.enter_car", "driver.enter_plates",
     "driver.ask_city", "passengers.enter", "leave.ask_name", "leave.typed_driver",
-    "search.ask_name", "search.ask_city",
+    "search.ask_name",
 )
 NOT_FOUND_ERRORS = (
     "driver.name_not_in_employees", "driver.name_suggestions",
     "leave.not_employee", "search.not_employee",
-    "driver.city_not_found", "search.city_not_found",
+    "driver.city_not_found",
 )
 
 

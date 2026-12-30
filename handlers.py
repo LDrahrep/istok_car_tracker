@@ -56,25 +56,6 @@ CAPTURE_RETRY_AFTER = timedelta(minutes=10)
 ) = range(20, 38)
 
 
-# Полные названия штатов США → 2-буквенный код (чтобы понимать «California» = CA).
-US_STATE_NAMES = {
-    "alabama": "AL", "alaska": "AK", "arizona": "AZ", "arkansas": "AR",
-    "california": "CA", "colorado": "CO", "connecticut": "CT", "delaware": "DE",
-    "florida": "FL", "georgia": "GA", "hawaii": "HI", "idaho": "ID",
-    "illinois": "IL", "indiana": "IN", "iowa": "IA", "kansas": "KS",
-    "kentucky": "KY", "louisiana": "LA", "maine": "ME", "maryland": "MD",
-    "massachusetts": "MA", "michigan": "MI", "minnesota": "MN", "mississippi": "MS",
-    "missouri": "MO", "montana": "MT", "nebraska": "NE", "nevada": "NV",
-    "new hampshire": "NH", "new jersey": "NJ", "new mexico": "NM", "new york": "NY",
-    "north carolina": "NC", "north dakota": "ND", "ohio": "OH", "oklahoma": "OK",
-    "oregon": "OR", "pennsylvania": "PA", "rhode island": "RI", "south carolina": "SC",
-    "south dakota": "SD", "tennessee": "TN", "texas": "TX", "utah": "UT",
-    "vermont": "VT", "virginia": "VA", "washington": "WA", "west virginia": "WV",
-    "wisconsin": "WI", "wyoming": "WY", "district of columbia": "DC",
-    "washington dc": "DC", "washington d.c.": "DC",
-}
-
-
 def _delta(n: int) -> str:
     """Изменение со знаком: «+21», «−4», «без изменений».
 
@@ -1696,79 +1677,47 @@ class BotHandlers(HotelMixin):
     # ======================================================
 
     async def find_driver_start(self, update, context):
+        """«🔍 Найти водителя» — только Brownsville (решение 12/30, поиск по
+        городу и штату убран): жильцу отеля — водители его отеля и соседних,
+        остальным работникам объекта — все водители смены."""
         tg_id = update.effective_user.id
-        hotels = known = False
-        if await self._hotels_ready():
-            # Водитель или привязанный живёт в отеле Brownsville — сразу
-            # водители его отеля, потом обычный выбор по городу и штату.
-            hotels = True
-            nxt, known = await self._hotel_search_known(update, context)
-            if nxt is not None:
-                return nxt
-        verified = context.bot_data.setdefault("verified_searchers", set())
-        if tg_id in verified:
-            return await self._search_ask_mode(update, context,
-                                               hotel_button=hotels and not known)
-        await self._reply(update, t("search.ask_name", tg_id=tg_id))
+        if not await self._hotels_ready():
+            return await self._search_end(update, context, t("search.unavailable", tg_id=tg_id))
+        nxt = await self._hotel_search_known(update, context)
+        if nxt is not None:
+            return nxt
+        only_cancel = ReplyKeyboardMarkup([[button("btn.cancel", tg_id)]], resize_keyboard=True)
+        await self._reply(update, t("search.ask_name", tg_id=tg_id), reply_markup=only_cancel)
         return ST_SEARCH_NAME
 
     async def search_name(self, update, context):
         tg_id = update.effective_user.id
         name = update.effective_message.text.strip()
-        emp = self.sheets.get_employee_by_name(name)
+        try:
+            emp = await asyncio.to_thread(self.sheets.get_employee_by_name, name)
+        except Exception:  # noqa: BLE001
+            logger.warning("поиск: список сотрудников не прочитался", exc_info=True)
+            return await self._search_end(update, context, t("search.unavailable", tg_id=tg_id))
         if not emp:
-            await self._reply(
-                update, t("search.not_employee", tg_id=tg_id),
-                reply_markup=self.kb_main(tg_id),
-            )
-            return ConversationHandler.END
-        context.bot_data.setdefault("verified_searchers", set()).add(tg_id)
-        if await self._hotels_ready():
-            # Brownsville: дальше объект и отель — и привязка аккаунта.
-            nxt = await self._hotel_identify_start(update, context, emp.name)
-            if nxt is not None:
-                return nxt
-        return await self._search_ask_mode(update, context)
+            return await self._search_end(update, context, t("search.not_employee", tg_id=tg_id))
+        if not await self._hotels_ready():
+            return await self._search_end(update, context, t("search.unavailable", tg_id=tg_id))
+        return await self._hotel_identify_start(update, context, emp.name)
 
-    async def _search_ask_mode(self, update, context, text: Optional[str] = None,
-                               hotel_button: bool = False):
-        tg_id = update.effective_user.id
-        rows = [[button("btn.by_city", tg_id), button("btn.by_state", tg_id)]]
-        # «🏨 По отелю» принимаем, только если сами её показали: иначе
-        # набранный текст кнопки открыл бы опознание и тем, кого уже знаем.
-        context.user_data["hs_offer"] = hotel_button
-        if hotel_button:
-            rows.append([button("btn.by_hotel", tg_id)])
-        kb = ReplyKeyboardMarkup(
-            rows + [[button("btn.cancel", tg_id)]],
-            resize_keyboard=True, one_time_keyboard=True,
-        )
-        await self._reply(update, text or t("search.choose_mode", tg_id=tg_id), reply_markup=kb)
-        return ST_SEARCH_MODE
+    async def _search_end(self, update, context, text: str):
+        """Конец поиска: сообщение и главное меню вместо клавиатур поиска."""
+        context.user_data.pop("hs", None)
+        await self._reply(update, text, reply_markup=self.kb_main(update.effective_user.id))
+        return ConversationHandler.END
 
-    async def search_mode(self, update, context):
+    async def search_gone(self, update, context):
+        """Шаги «по городу / по штату» убраны 12/30. Диалог переживает
+        рестарт: кто застрял на них после выкладки, выходит в меню."""
         tg_id = update.effective_user.id
-        txt = update.effective_message.text or ""
-        low = txt.casefold()
-        # Вопрос — с клавиатурой из одной «Отмены»: иначе под рукой остаются
-        # «🏙 По городу / 🗺 По штату», и нажатое «По штату» читалось как город.
-        only_cancel = ReplyKeyboardMarkup([[button("btn.cancel", tg_id)]], resize_keyboard=True)
-        if is_button(txt, "btn.by_city") or any(
-                w in low for w in ("город", "city", "ciudad", "шаҳр", "шахр", "shahar")):
-            context.user_data["search_mode"] = "city"
-            await self._reply(update, t("search.ask_city", tg_id=tg_id), reply_markup=only_cancel)
-        elif is_button(txt, "btn.by_state") or any(
-                w in low for w in ("штат", "state", "estado", "shtat")):
-            context.user_data["search_mode"] = "state"
-            await self._reply(update, t("search.ask_state", tg_id=tg_id), reply_markup=only_cancel)
-        elif is_button(txt, "btn.by_hotel") and context.user_data.pop("hs_offer", False):
-            # Чтобы показать отель, нужно знать, кто это: имя, потом объект.
-            await self._reply(update, t("search.ask_name", tg_id=tg_id), reply_markup=only_cancel)
-            return ST_SEARCH_NAME
-        else:
-            await self._reply(update, t("search.choose_mode", tg_id=tg_id))
-            return ST_SEARCH_MODE
-        return ST_SEARCH_VALUE
+        context.user_data.pop("search_mode", None)
+        context.user_data.pop("hs_offer", None)
+        return await self._search_end(update, context, t(
+            "search.gone", tg_id=tg_id, button=button("btn.find_driver", tg_id)))
 
     _SHIFT_KEYS = {
         ShiftType.DAY: "shift.day",
@@ -1800,7 +1749,7 @@ class BotHandlers(HotelMixin):
         if d.car:
             # Поле машины заполняют руками; длинное (60+ символов) не должно
             # раздувать выдачу сверх лимита Telegram.
-            car = str(d.car).strip()
+            car = " ".join(str(d.car).split())   # без переносов строк (ревью 12/30)
             second.append(f"🚗 {car[:60] + '…' if len(car) > 60 else car}")
         if taken is not None:
             free = max(0, MAX_PASSENGERS - taken)
@@ -1825,70 +1774,6 @@ class BotHandlers(HotelMixin):
         parts.append(" · ".join(contact) if contact
                      else t("card.no_contact", tg_id=viewer_id))
         return "\n".join(parts)
-
-    async def search_value(self, update, context):
-        tg_id = update.effective_user.id
-        mode = context.user_data.get("search_mode", "city")
-        raw = update.effective_message.text.strip()
-
-        if mode == "city":
-            matches = self.sheets.find_cities(raw)
-            if not matches:
-                all_cities = [f"{c}, {s}" if s else c for c, s in self.sheets.cities()]
-                sugg = difflib.get_close_matches(raw, all_cities, n=5, cutoff=0.5)
-                msg = t("search.city_not_found", tg_id=tg_id)
-                if sugg:
-                    msg += "\n" + "\n".join(f"• {s}" for s in sugg)
-                await self._reply(update, msg)
-                return ST_SEARCH_VALUE
-            if len(matches) > 1:
-                states = ", ".join(s for _, s in matches)
-                await self._reply(update, t(
-                    "city.ambiguous", tg_id=tg_id, city=matches[0][0],
-                    states=states, example=f"{matches[0][0]}, {matches[0][1]}",
-                ))
-                return ST_SEARCH_VALUE
-            city, state = matches[0]
-            drivers = self.sheets.find_drivers(city=city)
-            where = f"{city}, {state}" if state else city
-        else:
-            # Принимаем и 2-буквенный код (CA), и полное название (California).
-            code = US_STATE_NAMES.get(raw.strip().casefold(), raw.strip().upper())
-            states = {s.upper(): s for s in self.sheets.states()}
-            if code not in states:
-                await self._reply(update, t("search.state_not_found", tg_id=tg_id))
-                return ST_SEARCH_VALUE
-            drivers = self.sheets.find_drivers(state=states[code])
-            where = states[code]
-
-        drivers = [d for d in drivers if int(d.tg_id) != int(tg_id)]
-        if not drivers:
-            await self._reply(
-                update, t("search.none", tg_id=tg_id, where=where),
-                reply_markup=self.kb_main(tg_id),
-            )
-            return ConversationHandler.END
-
-        try:
-            counts = await asyncio.to_thread(self.sheets.carpool_counts)
-        except Exception:
-            counts = {}
-
-        # Сначала те, у кого есть свободные места.
-        drivers.sort(key=lambda d: counts.get(int(d.tg_id), 0) >= MAX_PASSENGERS)
-
-        header = t("search.header", tg_id=tg_id, where=where)
-        text = header + "\n\n" + "\n\n".join(
-            self._driver_card(d, viewer_id=tg_id, taken=counts.get(int(d.tg_id)))
-            for d in drivers
-        )
-        # Telegram лимит 4096 — режем на части
-        for i in range(0, len(text), 4000):
-            await self._reply(
-                update, text[i:i + 4000],
-                reply_markup=self.kb_main(tg_id) if i + 4000 >= len(text) else None,
-            )
-        return ConversationHandler.END
 
     # ======================================================
     # Захват снапшотов в Postgres (admin only)

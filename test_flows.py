@@ -857,19 +857,6 @@ def test_start_does_not_ask_again_once_chosen(state):
     assert t("btn.help", lang="es") in replies[0][0]
 
 
-@pytest.mark.parametrize("text,mode", [
-    ("ciudad", "city"), ("por estado", "state"),
-    ("шаҳр", "city"), ("шахр", "city"), ("shahar", "city"), ("shtat", "state"),
-])
-def test_driver_search_understands_typed_words(state, text, mode):
-    h, _, _ = _bot(state[0], _Sheets())
-    ctx = _ctx()
-
-    asyncio.run(h.search_mode(_update(text), ctx))
-
-    assert ctx.user_data["search_mode"] == mode
-
-
 def test_name_confirmation_shows_the_shift_in_the_readers_language(state):
     path, mgr = state
     mgr.set_language(DRIVER_ID, "es")

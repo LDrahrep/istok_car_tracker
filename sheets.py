@@ -1237,14 +1237,6 @@ class SheetManager:
             out.append((city, state))
         return out
 
-    def states(self) -> list[str]:
-        out, seen = [], set()
-        for _, state in self.cities():
-            if state and normalize_text(state) not in seen:
-                seen.add(normalize_text(state))
-                out.append(state)
-        return out
-
     def resolve_city(self, raw: str) -> Optional[tuple[str, str]]:
         # Оставлено для обратной совместимости: одно совпадение или None.
         matches = self.find_cities(raw)
@@ -1299,18 +1291,6 @@ class SheetManager:
             if d.is_active and d.name:
                 out.append(d)
         return out
-
-    def find_drivers(self, *, city: str = "", state: str = "") -> list[Driver]:
-        drivers = self.all_active_drivers()
-        if state:
-            n = normalize_text(state)
-            drivers = [d for d in drivers if normalize_text(d.state) == n]
-        elif city:
-            n = normalize_text(city)
-            drivers = [d for d in drivers if normalize_text(d.city) == n]
-        else:
-            return []
-        return drivers
 
     def get_driver_by_name(self, name: str) -> Optional[Driver]:
         """Найти запись водителя по имени (нормализованно). Для проверки двойной роли."""
