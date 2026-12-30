@@ -17,10 +17,6 @@ class Buttons:
     YES = "✅ Да"
     NO = "❌ Нет"
 
-    # Поиск водителя (rideshare)
-    BY_CITY = "🏙 По городу"
-    BY_STATE = "🗺 По штату"
-
     ADMIN_WEEKLY_TARGET = "🎯 Проверка пассажиров (точечно)"
     ADMIN_MODE_TGID = "👤 По Telegram ID"
     ADMIN_MODE_SHIFT = "🕒 По смене сотрудников"

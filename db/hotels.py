@@ -24,8 +24,8 @@ from .importer import name_key
 logger = logging.getLogger(__name__)
 
 SITE = "BROWNSVILLE"
-# Объекты, которые бот предлагает на вопрос «где работаешь»: поиск по отелям
-# есть только в первом, остальные уходят в обычный поиск по городу и штату.
+# Объекты, которые бот предлагает на вопрос «где работаешь»: поиск водителей
+# есть только в первом, на остальные бот отвечает «пока только Brownsville».
 SITE_CHOICES = (("BROWNSVILLE", "Brownsville"), ("CHILDRESS", "Childress"),
                 ("TULANE", "Tulane"))
 
@@ -294,6 +294,47 @@ def hotel_drivers(conn, person_id: int, day: date) -> list[DriverHit]:
     return [DriverHit(pid, name, int(tg), hotel_name, bool(same))
             for pid, name, tg, hotel_name, same in conn.execute(
                 DRIVERS_SQL, {"me": person_id, "day": day, "stale": STALE_DAYS})]
+
+
+@dataclass(frozen=True)
+class SiteHit:
+    person_id: int
+    full_name: str
+    telegram_id: int
+    area: str          # города района его отеля через « / »; '' — брони нет
+
+
+SITE_DRIVERS_SQL = """
+WITH ref AS (SELECT max(work_date) AS d FROM presence),
+me AS (SELECT shift FROM person WHERE id = %(me)s)
+SELECT p.id, p.full_name, p.telegram_id, coalesce(st.area, '')
+FROM person p CROSS JOIN ref CROSS JOIN me
+LEFT JOIN LATERAL (
+    -- Район, а не город: в Port Isabel один отель, и заголовок назвал бы
+    -- отель водителя (ревью 12/30). Подпись — города всех отелей района.
+    SELECT coalesce((SELECT string_agg(DISTINCT h2.city, ' / ' ORDER BY h2.city)
+                     FROM hotel h2
+                     WHERE h.area <> '' AND h2.site_id = h.site_id
+                       AND h2.area = h.area AND h2.city <> ''), h.city) AS area
+    FROM person_stay(p.id, %(day)s) s JOIN hotel h ON h.id = s.hotel_id
+    WHERE h.site_id = %(site)s) st ON true
+WHERE p.is_active AND p.telegram_id IS NOT NULL AND p.id <> %(me)s
+  AND p.current_site_id = %(site)s
+  AND p.shift = me.shift AND me.shift <> 'unknown'
+  AND EXISTS (SELECT 1 FROM presence pr WHERE pr.person_id = p.id
+              AND pr.work_date >= ref.d - %(stale)s)
+ORDER BY p.full_name
+"""
+
+
+def site_drivers(conn, person_id: int, day: date) -> list[SiteHit]:
+    """Все водители смены человека на объекте, с отметками за 14 дней, — для
+    тех, у кого брони нет (12/30: поиск по городу и штату убран). Район — по
+    отелю водителя, чтобы длинный список делился на части."""
+    return [SiteHit(pid, name, int(tg), area)
+            for pid, name, tg, area in conn.execute(
+                SITE_DRIVERS_SQL, {"me": person_id, "day": day, "site": SITE,
+                                   "stale": STALE_DAYS})]
 
 
 # ─────────────────────────── «🙋» — уведомление водителю ───────────────────────────

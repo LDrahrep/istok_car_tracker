@@ -108,11 +108,39 @@ def test_admin_shift_keyboard_has_cancel():
     assert ru.STRINGS["btn.cancel"] in _texts(replies[-1][1])
 
 
-@pytest.mark.parametrize("key", ["btn.by_city", "btn.by_state"])
-def test_search_question_hides_the_mode_buttons(key):
+def test_search_name_question_has_only_cancel():
     h, replies = _bot()
-    asyncio.run(h.search_mode(_upd(ru.STRINGS[key]), _ctx()))
+
+    async def ready():
+        return True
+
+    async def unknown(update, context):
+        return None
+
+    h._hotels_ready, h._hotel_search_known = ready, unknown
+    assert asyncio.run(h.find_driver_start(_upd(ru.STRINGS["btn.find_driver"]), _ctx())) \
+        == H.ST_SEARCH_NAME
     assert _texts(replies[-1][1]) == [ru.STRINGS["btn.cancel"]]
+
+
+def test_no_city_or_state_buttons_left():
+    for loc in (ru, en, es, tg, uz):
+        assert not {"btn.by_city", "btn.by_state", "btn.by_hotel"} & set(loc.STRINGS)
+
+
+def _search_line(text):
+    return next(line for line in text.split("\n") if line.startswith("🔍"))
+
+
+def test_help_and_registration_do_not_promise_city_search():
+    """Справка водителя обещала поиск «по городу или штату» после того,
+    как его убрали (ревью 12/30)."""
+    for loc in (ru, en, es, tg, uz):
+        assert (_search_line(loc.STRINGS["help.driver"])
+                == _search_line(loc.STRINGS["help.passenger"])), loc.__name__
+        assert "Brownsville" in _search_line(loc.STRINGS["help.driver"])
+    assert "найдут" not in ru.STRINGS["driver.ask_city"]
+    assert "find you" not in en.STRINGS["driver.ask_city"]
 
 
 def test_phone_step_has_cancel():

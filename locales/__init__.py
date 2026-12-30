@@ -25,10 +25,10 @@ DEFAULT_LANG = "ru"
 _ENDS_WITH_ENGLISH_HINT = (
     "driver.enter_name", "driver.enter_car", "driver.enter_plates",
     "driver.ask_city", "passengers.enter", "leave.ask_name", "leave.typed_driver",
-    "search.ask_name", "search.ask_city",
+    "search.ask_name",
     "driver.name_not_in_employees", "driver.name_suggestions",
     "leave.not_employee", "search.not_employee",
-    "driver.city_not_found", "search.city_not_found",
+    "driver.city_not_found",
     "lang.switched", "help.footer",
 )
 for _strings in LOCALES.values():

@@ -18,6 +18,7 @@ from models import Driver, DriverPassengers, Employee, Reason
 psycopg = pytest.importorskip("psycopg")
 
 DAY = date(2026, 12, 29)
+END = H.ConversationHandler.END
 DRIVER_TG, DRIVER2_TG, PASS_TG, STRANGER_TG = 5001, 5002, 7001, 7002
 
 PEOPLE = [  # имя, смена, telegram_id
@@ -243,6 +244,8 @@ def test_driver_in_hotel_gets_no_pick_button(bot):
 def test_kill_switch_turns_hotels_off(bot, db, monkeypatch):
     HD.link(db, PASS_TG, 3)
     monkeypatch.setenv("HOTEL_SEARCH", "off")
+    assert bot.text("find_driver_start", PASS_TG) == END
+    assert bot.last()[1] == t("search.unavailable")
     q = bot.press(PASS_TG, "rq:1")
     assert q.alerts == [t("hotel.unavailable")]
     assert db.execute("SELECT count(*) FROM ride_request").fetchone()[0] == 0
@@ -260,7 +263,7 @@ def _identify(bot, uid, name="Sadonsho Davlatshoev"):
 
 def test_stranger_names_site_and_hotel_then_sees_drivers(bot, db):
     _identify(bot, STRANGER_TG)
-    assert bot.text("hotel_pick", STRANGER_TG, "Candlewood") == H.ST_SEARCH_MODE
+    assert bot.text("hotel_pick", STRANGER_TG, "Candlewood") == END
     assert HD.whoami(db, STRANGER_TG).full_name == "Sadonsho Davlatshoev"
     results = [r for r in bot.replies if r[0] == STRANGER_TG and "🏨" in r[1]][-1]
     assert "Maksim Zosimov" in results[1] and "Umar Mukharamov" in results[1]
@@ -269,21 +272,31 @@ def test_stranger_names_site_and_hotel_then_sees_drivers(bot, db):
     assert "📞" not in results[1]
     assert ("🙋 Maksim Zosimov", "rq:1") in buttons(results[2])
     assert any("🔗" in title for title, _ in bot.admin)
+    # После выдачи — главное меню, а не клавиатура с отелями.
+    assert bot.last()[1] == t("hsearch.linked", name="Sadonsho Davlatshoev")
+    assert t("btn.find_driver") in labels(bot.last()[2])
 
 
 def test_wrong_hotel_twice_pauses_linking(bot, db):
     _identify(bot, STRANGER_TG)
     assert bot.text("hotel_pick", STRANGER_TG, "La Copa") == HH.ST_HOTEL_PICK
-    assert bot.text("hotel_pick", STRANGER_TG, "Best Western") == H.ST_SEARCH_MODE
+    assert bot.text("hotel_pick", STRANGER_TG, "Best Western") == END
     assert HD.whoami(db, STRANGER_TG) is None
     assert any("Промахи" in title for title, _ in bot.admin)
+    # Блок закрывает привязку, а не список смены (ревью 12/30).
+    text, markup = bot.last()[1], bot.last()[2]
+    assert text.startswith(t("hsearch.blocked")) and t("hsearch.site_header") in text
+    assert not getattr(markup, "inline_keyboard", None)
+    assert t("btn.find_driver") in labels(markup)
 
 
-def test_other_site_goes_to_the_old_search(bot):
+def test_other_site_gets_no_search(bot):
+    """Поиск по городу и штату убран 12/30: вне Brownsville поиска нет."""
     bot.text("find_driver_start", STRANGER_TG)
     bot.text("search_name", STRANGER_TG, "Sadonsho Davlatshoev")
-    assert bot.text("hotel_site", STRANGER_TG, "Childress") == H.ST_SEARCH_MODE
-    assert "🏙 По городу" in labels(bot.last()[2])
+    assert bot.text("hotel_site", STRANGER_TG, "Childress") == END
+    assert bot.last()[1] == t("hsearch.other_site")
+    assert t("btn.find_driver") in labels(bot.last()[2]), "главное меню"
 
 
 def test_name_taken_by_another_account(bot, db):
@@ -292,8 +305,11 @@ def test_name_taken_by_another_account(bot, db):
     # бота проверяли бы, привязан ли человек.
     _identify(bot, STRANGER_TG)
     assert not any("чужим именем" in title for title, _ in bot.admin)
-    assert bot.text("hotel_pick", STRANGER_TG, "Candlewood") == H.ST_SEARCH_MODE
+    assert bot.text("hotel_pick", STRANGER_TG, "Candlewood") == END
     assert "другому аккаунту" in bot.last()[1]
+    assert t("hsearch.site_header") in bot.last()[1], "список смены — без привязки"
+    assert not getattr(bot.last()[2], "inline_keyboard", None)
+    assert HD.whoami(db, STRANGER_TG) is None
     assert any("чужим именем" in title for title, _ in bot.admin)
     assert not any("tg=0" in text for _, text in bot.admin)
     # Повтор с того же аккаунта админа не заваливает.
@@ -307,7 +323,7 @@ def test_name_taken_by_another_account(bot, db):
 
 def test_known_passenger_sees_drivers_at_once(bot, db):
     HD.link(db, PASS_TG, 3)
-    assert bot.text("find_driver_start", PASS_TG) == H.ST_SEARCH_MODE
+    assert bot.text("find_driver_start", PASS_TG) == END
     assert any("Maksim Zosimov" in r[1] for r in bot.replies if r[0] == PASS_TG)
 
 
@@ -437,8 +453,9 @@ def test_driver_without_account_in_db_cannot_take_a_name(bot, db):
     назовётся пассажиром через поиск по отелю (ревью 12/30)."""
     db.execute("UPDATE person SET telegram_id = NULL WHERE id = 5")
     bot.text("find_driver_start", DRIVER2_TG)
-    assert bot.text("search_name", DRIVER2_TG, "Andrii Pylka") != HH.ST_HOTEL_SITE
+    assert bot.text("search_name", DRIVER2_TG, "Andrii Pylka") == END
     assert HD.link_owner(db, 2) is None
+    assert t("hsearch.site_header") in bot.last()[1], "список объекта — без привязки"
 
 
 def test_job_expires_quietly(bot, db):
@@ -464,14 +481,102 @@ def test_help_mentions_hotels_only_when_loaded(bot, db):
     assert t("help.hotels") not in bot.last()[1]
 
 
-def test_known_person_without_hotel_gets_no_hotel_button(bot, db):
+def test_known_person_without_booking_sees_the_whole_shift(bot, db):
     db.execute("DELETE FROM hotel_stay WHERE person_id = 1")
-    assert bot.text("find_driver_start", DRIVER_TG) == H.ST_SEARCH_MODE
-    assert "🏨 По отелю" not in labels(bot.last()[2])
-    assert bot.text("find_driver_start", STRANGER_TG) == H.ST_SEARCH_NAME
-    bot.bot_data["verified_searchers"].add(STRANGER_TG)
+    db.execute("UPDATE hotel SET city = 'Harlingen' WHERE id = 1")
+    assert bot.text("find_driver_start", DRIVER_TG) == END
+    text, markup = bot.last()[1], bot.last()[2]
+    assert t("hsearch.site_header") in text and "📍 Harlingen" in text
+    assert "Umar Mukharamov" in text and "Maksim Zosimov" not in text, "себя не показываем"
+    assert t("btn.find_driver") in labels(markup), "без кнопок «🙋», с главным меню"
+
+
+def test_known_person_at_another_site_gets_no_search(bot, db):
+    db.execute("INSERT INTO site (id, name) VALUES ('CHILDRESS', 'Childress') ON CONFLICT DO NOTHING")
+    db.execute("DELETE FROM hotel_stay WHERE person_id = 3")
+    db.execute("UPDATE person SET current_site_id = 'CHILDRESS' WHERE id = 3")
+    HD.link(db, PASS_TG, 3)
+    assert bot.text("find_driver_start", PASS_TG) == END
+    assert bot.last()[1] == t("hsearch.other_site")
+
+
+def test_name_on_the_list_but_not_in_the_base(bot, monkeypatch):
+    monkeypatch.setattr(bot.h.sheets, "get_employee_by_name",
+                        lambda name: Employee("Nobody Here", shift="Day"))
     bot.text("find_driver_start", STRANGER_TG)
-    assert "🏨 По отелю" in labels(bot.last()[2])
+    assert bot.text("search_name", STRANGER_TG, "Nobody Here") == END
+    assert bot.last()[1] == t("search.not_in_base")
+
+
+def test_no_booking_gets_the_whole_shift_without_a_link(bot, db):
+    """«Моего отеля нет в списке» — все водители смены на объекте, без
+    привязки аккаунта и без «🙋»: личность по отелю не проверена."""
+    db.execute("DELETE FROM hotel_stay WHERE person_id = 7")
+    _identify(bot, STRANGER_TG, "Biloljon Yusupov")
+    db.execute("UPDATE hotel SET city = 'Harlingen' WHERE id = 1")
+    assert bot.text("hotel_pick", STRANGER_TG, t("btn.hotel_none")) == END
+    text, markup = bot.last()[1], bot.last()[2]
+    assert text.startswith(t("hsearch.not_listed")) and "📍 Harlingen" in text
+    assert "Maksim Zosimov" in text and "t.me/maksim" in text and "Umar Mukharamov" in text
+    assert "📞" not in text and "7187152475" not in text, "телефона нет, как и в выдаче по отелю"
+    assert not getattr(markup, "inline_keyboard", None)
+    assert HD.whoami(db, STRANGER_TG) is None
+
+
+def test_site_list_leaves_out_the_named_person(bot, db):
+    """Кто назвался водителем, себя в списке объекта не видит."""
+    db.execute("DELETE FROM hotel_stay WHERE person_id = 1")
+    _identify(bot, STRANGER_TG, "Maksim Zosimov")
+    bot.text("hotel_pick", STRANGER_TG, t("btn.hotel_none"))
+    assert "Umar Mukharamov" in bot.last()[1] and "Maksim Zosimov" not in bot.last()[1]
+
+
+def test_site_list_leaves_out_full_cars(bot, db):
+    db.execute("DELETE FROM hotel_stay WHERE person_id = 7")
+    bot.h.sheets.cards[DRIVER2_TG] = [f"P{i}" for i in range(6)]
+    _identify(bot, STRANGER_TG, "Biloljon Yusupov")
+    bot.text("hotel_pick", STRANGER_TG, t("btn.hotel_none"))
+    assert "Maksim Zosimov" in bot.last()[1] and "Umar Mukharamov" not in bot.last()[1]
+
+
+def test_empty_hotel_falls_back_to_the_whole_site(bot, db):
+    """В отеле и соседних никого — тогда весь объект (дизайн 12/29)."""
+    db.execute("UPDATE hotel_stay SET hotel_id = 3 WHERE person_id = 3")   # La Copa, остров
+    HD.link(db, PASS_TG, 3)
+    assert bot.text("find_driver_start", PASS_TG) == END
+    text = bot.last()[1]
+    assert text.startswith(t("hsearch.none")) and t("hsearch.site_header") in text
+    assert "Maksim Zosimov" in text and "📍 " + t("hsearch.city_unknown") in text
+
+
+def test_long_site_list_is_split_under_the_telegram_limit(bot, db):
+    db.execute("DELETE FROM hotel_stay WHERE person_id = 7")
+    for i in range(120):
+        tg = 6000 + i
+        name = f"Driver Number{i:03d}"
+        db.execute("INSERT INTO person (full_name, name_key, shift, telegram_id, current_site_id)"
+                   " VALUES (%s, %s, 'day', %s, 'BROWNSVILLE') RETURNING id", (name, name.lower(), tg))
+        db.execute("INSERT INTO presence (person_id, work_date, site_id, source)"
+                   " SELECT id, %s, 'BROWNSVILLE', 'test' FROM person WHERE telegram_id = %s",
+                   (DAY - timedelta(days=1), tg))
+        bot.h.sheets.drivers[tg] = Driver(name, tg, username=f"d{i}", car="Corolla " * 10, shift="Day")
+    _identify(bot, STRANGER_TG, "Biloljon Yusupov")
+    n = len(bot.replies)
+    bot.text("hotel_pick", STRANGER_TG, t("btn.hotel_none"))
+    parts = [r[1] for r in bot.replies[n:]]
+    assert len(parts) > 1 and all(len(x) <= 4096 for x in parts)
+    joined = "\n".join(parts)
+    assert all(f"Driver Number{i:03d}" in joined for i in range(120))
+    assert [r[2] is None for r in bot.replies[n:]][:-1] == [True] * (len(parts) - 1)
+    # Район, разрезанный между частями, повторяет заголовок.
+    assert all(x.startswith("📍 ") for x in parts[1:] if "👤" in x)
+
+
+def test_old_search_steps_lead_to_the_menu(bot):
+    """Кто застрял на шаге «по городу / по штату» после выкладки."""
+    assert bot.text("search_gone", STRANGER_TG, "San Jose") == END
+    assert bot.last()[1] == t("search.gone", button=t("btn.find_driver"))
+    assert t("btn.find_driver") in labels(bot.last()[2])
 
 
 # ─────────────────────────── правки по ревью 12/29 ───────────────────────────
@@ -492,19 +597,10 @@ def test_old_not_riding_button_changes_nothing(bot, db, monkeypatch):
 
 
 def test_known_account_cannot_take_a_second_name(bot, db):
-    """Водитель не назовётся своим пассажиром: ни кнопкой, ни вводом имени."""
-    bot.text("find_driver_start", DRIVER_TG)
-    assert bot.text("search_mode", DRIVER_TG, "🏨 По отелю") == H.ST_SEARCH_MODE
-    assert bot.text("search_name", DRIVER_TG, "Andrii Pylka") == H.ST_SEARCH_MODE
+    """Водитель не назовётся своим пассажиром и вводом имени."""
+    assert bot.text("find_driver_start", DRIVER_TG) == END
+    assert bot.text("search_name", DRIVER_TG, "Andrii Pylka") == END
     assert HD.link_owner(db, 2) is None
-
-
-def test_hotel_button_typed_without_offer_is_ignored(bot):
-    bot.bot_data.setdefault("verified_searchers", set()).add(STRANGER_TG)
-    bot.text("find_driver_start", STRANGER_TG)          # кнопка показана
-    assert bot.text("search_mode", STRANGER_TG, "🏨 По отелю") == H.ST_SEARCH_NAME
-    bot.text("search_name", STRANGER_TG, "Nobody Here")  # не сотрудник
-    assert bot.text("search_mode", STRANGER_TG, "🏨 По отелю") == H.ST_SEARCH_MODE
 
 
 def test_no_booking_looks_the_same_as_a_wrong_hotel(bot, db):
@@ -522,7 +618,7 @@ def test_name_freezes_after_misses_from_several_accounts(bot, db):
         bot.text("hotel_pick", uid, "La Copa")
     assert HD.person_link_blocked(db, 3)
     bot.text("find_driver_start", 7104)
-    assert bot.text("search_name", 7104, "Sadonsho Davlatshoev") == H.ST_SEARCH_MODE
+    assert bot.text("search_name", 7104, "Sadonsho Davlatshoev") == END
     assert "попыток" in bot.last()[1]
 
 
@@ -542,11 +638,12 @@ def test_long_car_field_is_trimmed(bot, db):
     assert len(results[1]) < 1000
 
 
-def test_results_failure_falls_back_to_the_old_search(bot, db, monkeypatch):
+def test_results_failure_still_answers(bot, db, monkeypatch):
     HD.link(db, PASS_TG, 3)
     monkeypatch.setattr(HD, "hotel_drivers", lambda *a, **k: 1 / 0)
-    assert bot.text("find_driver_start", PASS_TG) == H.ST_SEARCH_MODE
-    assert "🏙 По городу" in labels(bot.last()[2])
+    assert bot.text("find_driver_start", PASS_TG) == END
+    assert bot.last()[1] == t("search.unavailable")
+    assert t("btn.find_driver") in labels(bot.last()[2])
 
 
 def test_kill_switch_stops_old_buttons(bot, db, monkeypatch):
@@ -585,7 +682,7 @@ def test_same_named_hotels_get_distinct_buttons(bot, db):
     bot.text("hotel_site", STRANGER_TG, "Brownsville")
     shown = labels(bot.last()[2])
     assert "Candlewood · Harlingen" in shown and "Candlewood · San Benito" in shown
-    assert bot.text("hotel_pick", STRANGER_TG, "Candlewood · Harlingen") == H.ST_SEARCH_MODE
+    assert bot.text("hotel_pick", STRANGER_TG, "Candlewood · Harlingen") == END
     assert HD.whoami(db, STRANGER_TG).full_name == "Sadonsho Davlatshoev"
 
 
@@ -603,7 +700,7 @@ def test_same_label_hotels_differ_by_street_and_one_per_row(bot, db):
     assert "Candlewood · Harlingen (4319 S Expressway 83)" in shown
     assert "Candlewood · Harlingen (205 US-77 Frontage Rd)" in shown
     assert bot.text("hotel_pick", STRANGER_TG,
-                    "Candlewood · Harlingen (4319 S Expressway 83)") == H.ST_SEARCH_MODE
+                    "Candlewood · Harlingen (4319 S Expressway 83)") == END
     assert HD.whoami(db, STRANGER_TG).full_name == "Sadonsho Davlatshoev"
 
 
@@ -615,7 +712,7 @@ def test_typed_full_name_and_padded_label(bot, db):
     bot.text("search_name", STRANGER_TG, "Sadonsho Davlatshoev")
     bot.text("hotel_site", STRANGER_TG, "Brownsville")
     assert "Кэндлвуд" in labels(bot.last()[2])
-    assert bot.text("hotel_pick", STRANGER_TG, "  candlewood ") == H.ST_SEARCH_MODE
+    assert bot.text("hotel_pick", STRANGER_TG, "  candlewood ") == END
     assert HD.whoami(db, STRANGER_TG).full_name == "Sadonsho Davlatshoev"
 
 
@@ -637,4 +734,150 @@ def test_manual_label_wins(bot, db):
     bot.text("hotel_site", STRANGER_TG, "Brownsville")
     shown = labels(bot.last()[2])
     assert "Кэндлвуд" in shown and "Candlewood" not in shown
-    assert bot.text("hotel_pick", STRANGER_TG, "кэндлвуд") == H.ST_SEARCH_MODE
+    assert bot.text("hotel_pick", STRANGER_TG, "кэндлвуд") == END
+
+
+# ─────────────────────────── правки по ревью 12/30 (поиск без города) ───────────────────────────
+
+def _site_person(db, name, shift="day", tg=None, site="BROWNSVILLE", seen=1, active=True):
+    db.execute("INSERT INTO site (id, name) VALUES ('CHILDRESS', 'Childress') ON CONFLICT DO NOTHING")
+    pid = db.execute("INSERT INTO person (full_name, name_key, shift, telegram_id, current_site_id,"
+                     " is_active) VALUES (%s, %s, %s, %s, %s, %s) RETURNING id",
+                     (name, name.lower(), shift, tg, site, active)).fetchone()[0]
+    db.execute("INSERT INTO presence (person_id, work_date, site_id, source)"
+               " VALUES (%s, %s, %s, 'test')", (pid, DAY - timedelta(days=seen), site))
+    return pid
+
+
+def test_site_drivers_keep_only_the_same_shift_on_the_site(db):
+    """Каждый фильтр списка объекта: смена, объект, 14 дней отметок,
+    активность, Telegram, сам человек."""
+    _site_person(db, "Night Driver", shift="night", tg=8001)
+    _site_person(db, "Childress Driver", tg=8002, site="CHILDRESS")
+    _site_person(db, "Stale Driver", tg=8003, seen=16)        # 15 дней до последней отметки
+    _site_person(db, "Edge Driver", tg=8004, seen=15)         # ровно 14 — ещё в списке
+    _site_person(db, "Gone Driver", tg=8005, active=False)
+    _site_person(db, "No Telegram")
+    names = [h.full_name for h in HD.site_drivers(db, 3, DAY)]
+    assert names == ["Edge Driver", "Maksim Zosimov", "Umar Mukharamov"]
+    assert "Maksim Zosimov" not in [h.full_name for h in HD.site_drivers(db, 1, DAY)]
+    db.execute("UPDATE person SET shift = 'unknown' WHERE id = 3")
+    assert HD.site_drivers(db, 3, DAY) == []
+
+
+def test_site_list_groups_by_area_not_by_city(bot, db):
+    """В Port Isabel один отель: заголовок по городу назвал бы отель
+    водителя любому, кто набрал чужое имя (ревью 12/30)."""
+    db.execute("UPDATE hotel SET city = 'South Padre Island' WHERE id = 3")
+    db.execute("INSERT INTO hotel (site_id, name, area, city) VALUES"
+               " ('BROWNSVILLE', 'Casa Rosa Inn', 'island', 'Port Isabel')")
+    db.execute("UPDATE hotel_stay SET hotel_id = 4 WHERE person_id = 5")   # Umar → Casa Rosa
+    db.execute("DELETE FROM hotel_stay WHERE person_id = 1")
+    assert bot.text("find_driver_start", DRIVER_TG) == END
+    text = bot.last()[1]
+    assert "📍 Port Isabel / South Padre Island\n👤 Umar Mukharamov" in text
+    assert "📍 Port Isabel\n" not in text and "Casa Rosa" not in text
+
+
+def test_blocked_account_still_gets_the_site_list(bot, db):
+    _identify(bot, STRANGER_TG)
+    bot.text("hotel_pick", STRANGER_TG, "La Copa")
+    bot.text("hotel_pick", STRANGER_TG, "Best Western")
+    assert HD.link_blocked(db, STRANGER_TG)
+    bot.text("find_driver_start", STRANGER_TG)
+    assert bot.text("search_name", STRANGER_TG, "Biloljon Yusupov") == END
+    text, markup = bot.last()[1], bot.last()[2]
+    assert text.startswith(t("hsearch.blocked")) and "Maksim Zosimov" in text
+    assert not getattr(markup, "inline_keyboard", None) and HD.whoami(db, STRANGER_TG) is None
+
+
+def test_stale_search_starts_over(bot, db):
+    import time
+    _identify(bot, STRANGER_TG)
+    bot.user_data[STRANGER_TG]["hs"]["at"] = time.time() - 3 * 3600
+    assert bot.text("hotel_pick", STRANGER_TG, "Candlewood") == END
+    assert bot.last()[1] == t("search.again", button=t("btn.find_driver"))
+    assert t("btn.find_driver") in labels(bot.last()[2])
+    assert HD.whoami(db, STRANGER_TG) is None
+    bot.user_data[STRANGER_TG]["hs"] = {"pid": 3, "name": "x", "at": time.time() - 3 * 3600}
+    assert bot.text("hotel_site", STRANGER_TG, "Brownsville") == END
+    assert bot.last()[1] == t("search.again", button=t("btn.find_driver"))
+
+
+def test_no_free_driver_on_the_site(bot, db):
+    db.execute("DELETE FROM hotel_stay WHERE person_id = 1")
+    bot.h.sheets.cards[DRIVER2_TG] = [f"P{i}" for i in range(6)]
+    assert bot.text("find_driver_start", DRIVER_TG) == END
+    assert bot.last()[1] == t("hsearch.site_none")
+    assert t("btn.find_driver") in labels(bot.last()[2])
+
+
+def test_name_step_failures_still_answer(bot, monkeypatch):
+    bot.text("find_driver_start", STRANGER_TG)
+    monkeypatch.setattr(bot.h.sheets, "get_employee_by_name", lambda name: 1 / 0)
+    assert bot.text("search_name", STRANGER_TG, "Sadonsho Davlatshoev") == END
+    assert bot.last()[1] == t("search.unavailable")
+    assert t("btn.find_driver") in labels(bot.last()[2])
+    monkeypatch.undo()
+    monkeypatch.setenv("HOTEL_SEARCH", "off")
+    assert bot.text("search_name", STRANGER_TG, "Sadonsho Davlatshoev") == END
+    assert bot.last()[1] == t("search.unavailable")
+
+
+def test_account_known_during_the_name_step_starts_over(bot, db):
+    """Пока человек вводил имя, аккаунт уже привязали: выдача под одной
+    «Отменой» оставила бы его без меню — просим нажать поиск заново."""
+    assert bot.text("find_driver_start", STRANGER_TG) == H.ST_SEARCH_NAME
+    HD.link(db, STRANGER_TG, 3)
+    assert bot.text("search_name", STRANGER_TG, "Biloljon Yusupov") == END
+    assert bot.last()[1] == t("search.again", button=t("btn.find_driver"))
+    assert t("btn.find_driver") in labels(bot.last()[2])
+    assert HD.whoami(db, STRANGER_TG).full_name == "Sadonsho Davlatshoev"
+
+
+def test_car_field_cannot_draw_fake_lines(bot, db):
+    bot.h.sheets.drivers[DRIVER2_TG].car = "Sienna\n👤 Boss · t.me/fake"
+    db.execute("DELETE FROM hotel_stay WHERE person_id = 1")
+    bot.text("find_driver_start", DRIVER_TG)
+    assert not any(line.startswith("👤 Boss") for line in bot.last()[1].split("\n"))
+    HD.link(db, PASS_TG, 3)
+    bot.text("find_driver_start", PASS_TG)
+    cards = "\n".join(r[1] for r in bot.replies if r[0] == PASS_TG)
+    assert "Sienna 👤 Boss" in cards
+    assert not any(line.startswith("👤 Boss") for line in cards.split("\n"))
+
+
+def test_sheet_driver_sees_his_own_shift_whatever_name_he_types(bot, db):
+    """Водитель без telegram_id в базе: список по его имени из листа, иначе
+    по чужим именам узнавал бы объект и смену любого (ревью 12/30)."""
+    db.execute("UPDATE person SET telegram_id = NULL WHERE id = 5")
+    bot.text("find_driver_start", DRIVER2_TG)
+    assert bot.text("search_name", DRIVER2_TG, "Firuz Rasulov") == END     # ночная смена
+    assert "Maksim Zosimov" in bot.last()[1], "дневной список — смена самого водителя"
+    assert db.execute("SELECT count(*) FROM tg_link_attempt").fetchone()[0] == 0
+
+
+def test_ready_check_retries_soon_after_a_failure(bot, db, monkeypatch):
+    clock = [1000.0]
+    monkeypatch.setattr(HH, "time", SimpleNamespace(time=lambda: clock[0]))
+    bot.h._hotels_cache = None
+    real = HD.data_date
+    monkeypatch.setattr(HD, "data_date", lambda conn: 1 / 0)
+    assert asyncio.run(bot.h._hotels_ready()) is False
+    monkeypatch.setattr(HD, "data_date", real)
+    clock[0] += HH._READY_RETRY + 1
+    assert asyncio.run(bot.h._hotels_ready()) is True
+    monkeypatch.setattr(HD, "data_date", lambda conn: 1 / 0)
+    clock[0] += HH._READY_RETRY + 1
+    assert asyncio.run(bot.h._hotels_ready()) is True, "удачная проверка держится дольше"
+
+
+
+def test_name_frozen_while_picking_still_gets_the_site_list(bot, db, monkeypatch):
+    """Имя заморозили, пока человек выбирал отель: привязки нет, список есть."""
+    _identify(bot, STRANGER_TG)
+    monkeypatch.setattr(HD, "person_link_blocked", lambda conn, pid: True)
+    assert bot.text("hotel_pick", STRANGER_TG, "Candlewood") == END
+    text = bot.last()[1]
+    assert text.startswith(t("hsearch.blocked")) and t("hsearch.site_header") in text
+    assert HD.whoami(db, STRANGER_TG) is None
