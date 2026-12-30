@@ -1,11 +1,11 @@
-"""Отели в боте: кто пишет, где живёт, кого ему предложить.
+"""Отели в боте: кто пишет, где живёт, каких водителей ему показать.
 
 Слой SQL для поиска по отелям (решения 12/29, проект — backups/2026-12-29_hotels):
 • опознание: водитель — по person.telegram_id, остальные — по tg_link после
   проверки отелем;
-• водителю — свободные люди его смены из его отеля и района;
 • пассажиру — водители его смены из его отеля и района;
-• «🙋 Попроситься» — ride_request с лимитами.
+• «🙋» — уведомление водителю (ride_request с лимитами). Выбор пассажиров
+  водителем из списка отеля убран 12/30: вписывают по имени, как раньше.
 
 Каждая функция берёт открытое соединение: так её проверяют тесты на настоящем
 Postgres, а бот зовёт через run() в отдельном потоке. Работает только для
@@ -13,10 +13,10 @@ Brownsville: в других объектах отелей в базе нет.
 """
 from __future__ import annotations
 
-import json
 import logging
+import re
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
+from datetime import date, timedelta
 from typing import Callable, Optional, TypeVar
 
 from .importer import name_key
@@ -30,18 +30,13 @@ SITE_CHOICES = (("BROWNSVILLE", "Brownsville"), ("CHILDRESS", "Childress"),
                 ("TULANE", "Tulane"))
 
 STALE_DAYS = 14            # без отметок дольше — в списке не показываем
-HOTEL_ADDS_PER_WEEK = 2    # сколько человек водитель добавляет из отеля за 7 дней
 LINK_MISSES_PER_DAY = 2    # промахи с отелем, после которых привязка ждёт сутки
 NAME_TRIES_PER_DAY = 3     # разные имена с одного аккаунта за сутки
 PERSON_MISSES_PER_DAY = 3  # промахи по одному имени со всех аккаунтов — имя замораживается
-SHOWN_DAYS = 7             # имя из списка отеля, вписанное руками, — тоже добавление из отеля
-YOUNG_LINK = timedelta(hours=48)  # свежая привязка у просящегося — пометка админу
 
-REQ_PENDING_MAX = 2        # запросов «попроситься» в ожидании у пассажира
+REQ_PENDING_MAX = 2        # открытых «🙋» у пассажира (открыт сутки)
 REQ_PER_DAY = 5
-REQ_DECLINE_COOLDOWN = timedelta(days=7)
 REQ_TTL = timedelta(hours=24)
-REQ_REMIND_AFTER = timedelta(hours=6)
 
 T = TypeVar("T")
 
@@ -138,11 +133,45 @@ def stay_of(conn, person_id: int, day: date) -> Optional[Stay]:
     return Stay(*row) if row else None
 
 
-def site_hotels(conn) -> list[tuple[int, str, str]]:
-    """(id, название, город) отелей объекта — для кнопок выбора отеля."""
-    return [tuple(r) for r in conn.execute(
-        "SELECT id, name, city FROM hotel WHERE site_id = %s AND is_active ORDER BY name, id",
-        (SITE,))]
+_LABEL_TAIL = re.compile(r"\s+[-–—]\s+.*$|,.*$")         # «Lone Star Inn - …», «Motel 6 Harlingen, TX»
+_LABEL_BY = re.compile(r"\s+by\s+\S+(?:\s+\S+)?$", re.I)   # «… By IHG», «… by Radisson»
+_LABEL_FILLER = re.compile(r"\s*(?:&|\band)\s+suites\b|\s+suites\b|\s+(?:beach\s+)?hotel\b|\s*&\s*spa\b",
+                           re.I)
+_CITY_SHORT = {"south padre island": "South Padre"}
+# Одно такое слово — не подпись: «The Hotel Harlingen» не должен стать «The».
+_LABEL_GENERIC = {"the", "inn", "hotel", "motel", "suites", "island", "beach", "resort",
+                  "lodge", "sea", "spa", "grand"}
+
+
+def default_label(name: str, city: str) -> str:
+    """Короткая подпись кнопки: «Candlewood · Harlingen» вместо
+    «Candlewood Suites Harlingen By IHG». Город в конце — чтобы два отеля
+    одной сети («Americas Best Value Inn» в Harlingen и в San Benito)
+    различались не хвостом длинного названия, который телефон обрежет."""
+    full = " ".join((name or "").split())
+    town = " ".join((city or "").split())
+    if town and full.casefold().startswith(town.casefold()):
+        return full                                   # «South Padre Island Inn»
+    cut = _LABEL_TAIL.sub("", full)
+    n = _LABEL_BY.sub("", cut)
+    if town:
+        n = re.sub(rf"\b{re.escape(town)}\b", " ", n, flags=re.I)
+    # Сначала самая короткая; если от названия осталось пустое или общее
+    # слово — откатываемся к более длинной («Inn by the Sea» — не «Inn»).
+    n = next((c for c in (" ".join(_LABEL_FILLER.sub("", n).split()), " ".join(n.split()),
+                          " ".join(cut.split()))
+              if c and c.casefold() not in _LABEL_GENERIC), full)
+    short = _CITY_SHORT.get(town.casefold(), town)
+    return f"{n} · {short}" if short else n
+
+
+def site_hotels(conn) -> list[tuple[int, str, str, str, str]]:
+    """(id, название, город, подпись кнопки, адрес) отелей объекта — для
+    кнопок выбора отеля. Подпись — hotel.label или default_label."""
+    return [(hid, name, city, (label or "").strip() or default_label(name, city), address)
+            for hid, name, city, label, address in conn.execute(
+                "SELECT id, name, city, label, address FROM hotel"
+                " WHERE site_id = %s AND is_active ORDER BY name, id", (SITE,))]
 
 
 def data_date(conn) -> Optional[date]:
@@ -195,7 +224,8 @@ def link_owner(conn, person_id: int) -> Optional[int]:
 def link(conn, tg_id: int, person_id: int, method: str = "hotel_check") -> bool:
     """Привязать аккаунт к человеку. False — один из них уже привязан.
     Аккаунт водителя к чужому имени не привязывается: иначе водитель
-    «становится» своим пассажиром и сам себе гасит «🙅 Я с ним не езжу»."""
+    «становится» своим пассажиром и просится в машины от его имени.
+    Водителя без person.telegram_id отсекает _hotel_identify_start по листу."""
     owner = link_owner(conn, person_id)
     if owner is not None:
         return owner == tg_id
@@ -231,84 +261,7 @@ def revoke_link(conn, typed: str, by: str) -> Optional[tuple[str, int]]:
     return (row[0], int(row[1])) if row else None
 
 
-def link_since(conn, tg_id: int) -> Optional[datetime]:
-    row = conn.execute("SELECT confirmed_at FROM tg_link WHERE telegram_id = %s"
-                       " AND revoked_at IS NULL", (tg_id,)).fetchone()
-    return row[0] if row else None
-
-
-def linked_accounts(conn, names: list[str]) -> dict[str, int]:
-    """{имя: telegram_id} привязанных пассажиров — им бот пишет «тебя добавил»."""
-    keys = {name_key(n): n for n in names}
-    rows = conn.execute(
-        "SELECT p.name_key, l.telegram_id FROM tg_link l JOIN person p ON p.id = l.person_id"
-        " WHERE l.revoked_at IS NULL AND p.name_key = ANY(%s)", (list(keys),)).fetchall()
-    return {keys[k]: int(tg) for k, tg in rows}
-
-
-# ─────────────────────────── кого предложить ───────────────────────────
-
-@dataclass
-class Candidate:
-    person_id: int
-    full_name: str
-    hotel_name: str
-    roommate: bool         # та же бронь
-    new: bool              # заехал недавно и ещё без отметок
-    taken_by: str          # у какого водителя уже едет ('' — ни у кого)
-
-
-# Отметки меряются от последнего загруженного дня табеля, а не от сегодня:
-# табели грузятся раз в неделю-две (как в п.8 и п.21).
-CANDIDATES_SQL = """
-WITH ref AS (SELECT max(work_date) AS d FROM presence),
-me AS (SELECT shift FROM person WHERE id = %(me)s)
-SELECT n.person_id, n.full_name, h.name, n.rank,
-       last.d AS last_mark, st.check_in,
-       COALESCE(d.full_name, '') AS taken_by, c.driver_id
-FROM hotel_neighbors(%(me)s, %(day)s) n
-JOIN person p ON p.id = n.person_id
-JOIN hotel h ON h.id = n.hotel_id
-CROSS JOIN ref CROSS JOIN me
-LEFT JOIN LATERAL (SELECT max(work_date) AS d FROM presence pr
-                   WHERE pr.person_id = n.person_id) last ON true
-LEFT JOIN LATERAL (SELECT s.check_in FROM person_stay(n.person_id, %(day)s) s) st ON true
-LEFT JOIN carpool c ON c.passenger_id = n.person_id AND c.ride_date = %(day)s
-LEFT JOIN person d ON d.id = c.driver_id
-WHERE p.is_active AND p.shift = me.shift AND me.shift <> 'unknown'
-  AND n.rank = ANY(%(ranks)s)
-  AND NOT EXISTS (SELECT 1 FROM passenger_block b WHERE b.name_key = p.name_key)
-  AND NOT EXISTS (SELECT 1 FROM unlink_hold u
-                  WHERE u.driver_tg = %(tg)s AND u.name_key = p.name_key)
-ORDER BY n.rank, n.full_name
-"""
-
-
-def _fresh(last_mark: Optional[date], ref: Optional[date]) -> bool:
-    return last_mark is not None and ref is not None and last_mark >= ref - timedelta(days=STALE_DAYS)
-
-
-def driver_candidates(conn, driver_id: int, driver_tg: int, day: date,
-                      area: bool = False) -> list[Candidate]:
-    """Свободные люди смены водителя: из его отеля (area=False) или из
-    соседних отелей района (area=True). Скрыты: запрет, открепление админом
-    от этого водителя, уже едущие с ним самим и «пропавшие» — без отметок
-    14 дней при заезде раньше 14 дней назад (новичков оставляем с 🆕)."""
-    ref = conn.execute("SELECT max(work_date) FROM presence").fetchone()[0]
-    rows = conn.execute(CANDIDATES_SQL, {
-        "me": driver_id, "day": day, "tg": driver_tg,
-        "ranks": [3] if area else [1, 2]}).fetchall()
-    out = []
-    for pid, name, hotel_name, rank, last_mark, check_in, taken_by, carpool_driver in rows:
-        if carpool_driver == driver_id:
-            continue
-        fresh = _fresh(last_mark, ref)
-        recent = check_in is not None and check_in >= day - timedelta(days=STALE_DAYS)
-        if not fresh and not recent:
-            continue
-        out.append(Candidate(pid, name, hotel_name, rank == 1, not fresh and recent, taken_by))
-    return out
-
+# ─────────────────────────── водители для пассажира ───────────────────────────
 
 @dataclass
 class DriverHit:
@@ -343,87 +296,19 @@ def hotel_drivers(conn, person_id: int, day: date) -> list[DriverHit]:
                 DRIVERS_SQL, {"me": person_id, "day": day, "stale": STALE_DAYS})]
 
 
-# ─────────────────────────── лимит добавлений из отеля ───────────────────────────
-
-def hotel_adds_used(conn, driver_tg: int) -> int:
-    return conn.execute(
-        "SELECT count(*) FROM audit_log WHERE action = 'hotel_add'"
-        " AND (details->>'driver_tg')::bigint = %s"
-        " AND happened_at > now() - interval '7 days'", (driver_tg,)).fetchone()[0]
-
-
-def log_hotel_add(conn, driver_tg: int, driver_name: str, names: list[str],
-                  via: str = "list") -> None:
-    """via: list — галочками, typed — вписан руками после показа в списке,
-    request — принят по «🙋 Попроситься». Лимит недели считает все три."""
-    for n in names:
-        conn.execute(
-            "INSERT INTO audit_log (actor, action, subject, details)"
-            " VALUES (%s, 'hotel_add', %s, jsonb_build_object("
-            "   'driver_tg', %s::bigint, 'driver', %s::text, 'via', %s::text))",
-            (f"bot:{driver_tg}", n, driver_tg, driver_name, via))
-
-
-def log_list_shown(conn, driver_tg: int, names: list[str]) -> None:
-    """Кого бот показал водителю в списке отеля: вписанный потом руками
-    человек из этого списка — тоже добавление из отеля (ревью 12/29)."""
-    if names:
-        conn.execute(
-            "INSERT INTO audit_log (actor, action, subject, details)"
-            " VALUES (%s, 'hotel_list_shown', '', jsonb_build_object("
-            "   'driver_tg', %s::bigint, 'names', %s::jsonb))",
-            (f"bot:{driver_tg}", driver_tg, json.dumps(names, ensure_ascii=False)))
-
-
-def shown_recently(conn, driver_tg: int, names: list[str]) -> list[str]:
-    """Какие из имён бот показывал этому водителю в списке отеля за 7 дней."""
-    rows = conn.execute(
-        "SELECT DISTINCT jsonb_array_elements_text(details->'names') FROM audit_log"
-        " WHERE action = 'hotel_list_shown' AND (details->>'driver_tg')::bigint = %s"
-        "   AND happened_at > now() - %s", (driver_tg, timedelta(days=SHOWN_DAYS))).fetchall()
-    shown = {name_key(r[0]) for r in rows}
-    return [n for n in names if name_key(n) in shown]
-
-
-# ─────────────────────────── «🙋 Попроситься» ───────────────────────────
-
-@dataclass
-class Request:
-    id: int
-    passenger_id: int
-    passenger_name: str
-    passenger_tg: int
-    driver_id: int
-    driver_name: str
-    driver_tg: int
-    status: str
-    created_at: datetime
-    driver_message_id: Optional[int]
-
-
-REQUEST_SQL = """
-SELECT r.id, r.passenger_id, pp.full_name, r.passenger_tg,
-       r.driver_id, dp.full_name, r.driver_tg, r.status, r.created_at, r.driver_message_id
-FROM ride_request r
-JOIN person pp ON pp.id = r.passenger_id
-JOIN person dp ON dp.id = r.driver_id
-"""
-
+# ─────────────────────────── «🙋» — уведомление водителю ───────────────────────────
 
 def request_refusal(conn, passenger_id: int, driver_id: int) -> Optional[str]:
-    """Почему нельзя попроситься сейчас, или None. Коды — ключи локали."""
-    same, pending, day, declined = conn.execute(
+    """Почему нельзя написать водителю сейчас, или None. Коды — ключи локали."""
+    same, pending, day = conn.execute(
         "SELECT count(*) FILTER (WHERE status = 'pending' AND driver_id = %(d)s),"
         "       count(*) FILTER (WHERE status = 'pending'),"
-        "       count(*) FILTER (WHERE created_at > now() - interval '24 hours'),"
-        "       count(*) FILTER (WHERE status = 'declined' AND driver_id = %(d)s"
-        "                        AND answered_at > now() - %(cool)s)"
+        "       count(*) FILTER (WHERE created_at > now() - interval '24 hours'"
+        "                        AND status <> 'failed')"
         " FROM ride_request WHERE passenger_id = %(p)s",
-        {"p": passenger_id, "d": driver_id, "cool": REQ_DECLINE_COOLDOWN}).fetchone()
+        {"p": passenger_id, "d": driver_id}).fetchone()
     if same:
         return "hreq.already_sent"
-    if declined:
-        return "hreq.declined_recently"
     if pending >= REQ_PENDING_MAX:
         return "hreq.too_many_pending"
     if day >= REQ_PER_DAY:
@@ -439,11 +324,6 @@ def request_create(conn, passenger_id: int, passenger_tg: int,
         (passenger_id, passenger_tg, driver_id, driver_tg)).fetchone()[0]
 
 
-def request_get(conn, req_id: int) -> Optional[Request]:
-    row = conn.execute(REQUEST_SQL + " WHERE r.id = %s", (req_id,)).fetchone()
-    return Request(*row) if row else None
-
-
 def request_close(conn, req_id: int, status: str, *, from_status: str = "pending") -> bool:
     """Перевести запрос из ожидания. False — его уже закрыли (второе нажатие,
     истёк, ответили с другого устройства): так ответ не сработает дважды."""
@@ -453,31 +333,9 @@ def request_close(conn, req_id: int, status: str, *, from_status: str = "pending
     return row is not None
 
 
-def request_cancel_others(conn, passenger_id: int, except_id: int) -> list[Request]:
-    """Пассажира взял один водитель — остальные его запросы закрываются,
-    чтобы другим водителям не пришло напоминание о том, кто уже едет."""
-    ids = [r[0] for r in conn.execute(
-        "UPDATE ride_request SET status = 'canceled', answered_at = now()"
-        " WHERE passenger_id = %s AND status = 'pending' AND id <> %s RETURNING id",
-        (passenger_id, except_id))]
-    return [request_get(conn, i) for i in ids]
-
-
-def request_set_message(conn, req_id: int, message_id: int) -> None:
-    conn.execute("UPDATE ride_request SET driver_message_id = %s WHERE id = %s",
-                 (message_id, req_id))
-
-
-def requests_due(conn) -> tuple[list[Request], list[Request]]:
-    """(напомнить водителю, истекли). Каждый запрос попадает в список один раз:
-    напоминание помечается здесь же, истёкший закрывается здесь же."""
-    remind_ids = [r[0] for r in conn.execute(
-        "UPDATE ride_request SET reminded_at = now()"
-        " WHERE status = 'pending' AND reminded_at IS NULL"
-        "   AND created_at <= now() - %s AND created_at > now() - %s RETURNING id",
-        (REQ_REMIND_AFTER, REQ_TTL))]
-    expired_ids = [r[0] for r in conn.execute(
+def requests_expire(conn) -> int:
+    """Закрыть «🙋» старше суток: пока запрос открыт, второй тому же водителю
+    не отправить. Сообщений никому не шлём — водителю отвечать нечем."""
+    return len(conn.execute(
         "UPDATE ride_request SET status = 'expired', answered_at = now()"
-        " WHERE status = 'pending' AND created_at <= now() - %s RETURNING id", (REQ_TTL,))]
-    fetch = lambda ids: [request_get(conn, i) for i in ids]
-    return fetch(remind_ids), fetch(expired_ids)
+        " WHERE status = 'pending' AND created_at <= now() - %s RETURNING id", (REQ_TTL,)).fetchall())

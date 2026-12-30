@@ -78,6 +78,17 @@ def all_translations(key: str) -> list[str]:
     return result
 
 
+def all_button_texts(exclude: tuple[str, ...] = ()) -> set[str]:
+    """Тексты всех кнопок (btn.*) на всех языках, кроме ключей из exclude.
+    Кнопки с подстановкой ({name}, {n}) — инлайновые, текстом не приходят."""
+    out: set[str] = set()
+    for loc in LOCALES.values():
+        for key, val in loc.items():
+            if key.startswith("btn.") and key not in exclude and val and "{" not in val:
+                out.add(val)
+    return out
+
+
 def is_button(text: str, key: str) -> bool:
     """Check if `text` matches the button for `key` in any supported locale."""
     if text is None:

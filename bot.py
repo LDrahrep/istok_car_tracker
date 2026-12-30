@@ -22,7 +22,7 @@ from telegram.ext.filters import MessageFilter
 
 from config import Config
 from db.capture import CAPTURE_TZ
-from i18n import all_translations, button_regex
+from i18n import all_button_texts, button_regex
 from intent import parse_yes_no_intent
 from locales import LOCALES
 from persistence import get_state_manager
@@ -68,20 +68,14 @@ class _PendingWeeklyFilter(MessageFilter):
     def __init__(self, state_path: str):
         super().__init__()
         self._state_path = state_path
-        self._main_buttons: set[str] = set()
-        for key in (
-            "btn.become_driver", "btn.add_passengers", "btn.stop_being_driver",
-            "btn.remove_passenger", "btn.admin_weekly_target", "btn.cancel",
-            "btn.my_record", "btn.admin_mode_tgid", "btn.admin_mode_shift",
-            "btn.shift_day", "btn.shift_night",
-            "btn.shift_meltech_day", "btn.shift_meltech_night",
-        ):
-            self._main_buttons.update(all_translations(key))
+        # Все кнопки, кроме «Да/Нет»: список из 13 штук пропускал, например,
+        # узб. «Boshqa obyekt», и устаревшее нажатие закрывало проверку «Нет».
+        self._main_buttons = all_button_texts(exclude=("btn.yes", "btn.no"))
 
     def filter(self, message):
         if not message or not message.text or not message.from_user:
             return False
-        if message.text in self._main_buttons:
+        if message.text.strip() in self._main_buttons:
             return False
         try:
             state = get_state_manager(self._state_path)
@@ -103,9 +97,15 @@ class _WeeklyYesNoFilter(MessageFilter):
     def __init__(self, state_path: str):
         super().__init__()
         self._state_path = state_path
+        # «🧑‍🤝‍🧑 Удалить пассажира», «🚶 I no longer ride…», узб. «Boshqa
+        # obyekt» разбор понимает как «нет»: нажатая кнопка закрывала
+        # проверку ответом «Нет», а её действие не открывалось.
+        self._buttons = all_button_texts(exclude=("btn.yes", "btn.no"))
 
     def filter(self, message):
         if not message or not message.text or not message.from_user:
+            return False
+        if message.text.strip() in self._buttons:
             return False
         try:
             state = get_state_manager(self._state_path)
@@ -381,9 +381,9 @@ def build_app():
     app.add_handler(CallbackQueryHandler(
         handlers.language_chosen, pattern=f"^lang:({'|'.join(LOCALES)})$",
     ))
-    # Инлайн-кнопки отелей: выбор пассажиров водителем (hp), «🙋 Попроситься»
-    # (rq), ответ водителя (ra), «🙅 Я с ним не езжу» (hn). Вне диалога: кнопка
-    # работает и после того, как диалог закрылся или истёк.
+    # Инлайн-кнопки отелей: «🙋 Имя» (rq), «🙅 Я с ним не езжу» (hn); hp и ra —
+    # кнопки, убранные 12/30 (остались в старых сообщениях, отвечают «их нет»).
+    # Вне диалога: кнопка работает и после того, как диалог закрылся или истёк.
     app.add_handler(CallbackQueryHandler(handlers.hotel_callback, pattern=r"^(hp|rq|ra|hn):"))
 
     pending_weekly_filter = _PendingWeeklyFilter(config.STATE_FILE)
@@ -457,8 +457,8 @@ def build_app():
         )
         logger.info("Синхронизация ростера включена (каждый час)")
 
-        # «🙋 Попроситься»: напоминание водителю через 6 часов, закрытие
-        # через сутки. Пока отели не загружены, задача ничего не делает.
+        # «🙋»: запрос закрывается через сутки (до этого тому же водителю
+        # второй раз не написать). Напоминаний нет — у водителя нет кнопок.
         app.job_queue.run_repeating(
             handlers.hotel_requests_job,
             interval=_dt.timedelta(minutes=15),

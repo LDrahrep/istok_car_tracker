@@ -88,6 +88,14 @@ class Sheets:
         self.cards: dict[int, list[str]] = {DRIVER_TG: [], DRIVER2_TG: []}
         self.validated: list[tuple[int, list[str]]] = []
         self.refuse: set[str] = set()
+        self.blocked: set[str] = set()                 # name_key
+        self.held: dict[int, set[str]] = {}            # driver_tg → name_key
+
+    def blocked_passenger_keys(self):
+        return set(self.blocked)
+
+    def held_passenger_keys(self, tg):
+        return set(self.held.get(int(tg), ()))
 
     def get_driver(self, tg):
         return self.drivers.get(int(tg))
@@ -146,6 +154,7 @@ class Bot:
         self.h, self.replies, self.admin, self.sent = h, [], [], []
         self.user_data: dict[int, dict] = {}
         self.bot_data: dict = {}
+        self.unreachable: set[int] = set()   # заблокировали бота
 
         async def _reply(update, text, **kw):
             self.replies.append((update.effective_user.id, text, kw.get("reply_markup")))
@@ -156,10 +165,13 @@ class Bot:
         h._reply, h.log_admin = _reply, _log
 
     def ctx(self, uid):
-        sent = self.sent
+        sent, unreachable = self.sent, self.unreachable
 
         class _B:
             async def send_message(self, chat_id, text, reply_markup=None, **kw):
+                if chat_id in unreachable:
+                    from telegram.error import Forbidden
+                    raise Forbidden("bot was blocked by the user")
                 sent.append((chat_id, text, reply_markup))
                 return SimpleNamespace(message_id=900 + len(sent))
 
@@ -191,7 +203,7 @@ class Query:
     def __init__(self, uid, data):
         self.from_user = SimpleNamespace(id=uid)
         self.data = data
-        self.alerts, self.edits = [], []
+        self.alerts, self.edits, self.markups = [], [], []
 
     async def answer(self, text=None, show_alert=False):
         if text:
@@ -201,7 +213,7 @@ class Query:
         self.edits.append((text, reply_markup))
 
     async def edit_message_reply_markup(self, reply_markup=None):
-        pass
+        self.markups.append(reply_markup)
 
 
 def buttons(markup) -> list[tuple[str, str]]:
@@ -222,96 +234,18 @@ def bot(db, state):
 
 # ─────────────────────────── водитель ───────────────────────────
 
-def test_driver_in_hotel_gets_the_pick_button(bot):
+def test_driver_in_hotel_gets_no_pick_button(bot):
+    """Выбор пассажиров из отеля убран 12/30: имена вписывают как раньше."""
     assert bot.text("add_passengers_start", DRIVER_TG) == H.ST_ADD_PASSENGERS
-    assert ("🏨 Выбрать из отеля", "hp:open") in buttons(bot.last()[2])
-
-
-def test_no_button_until_hotels_are_imported(bot, db):
-    db.execute("DELETE FROM hotel_import_run")
-    bot.text("add_passengers_start", DRIVER_TG)
     assert bot.last()[2] is None
 
 
-def test_kill_switch_turns_hotels_off(bot, monkeypatch):
+def test_kill_switch_turns_hotels_off(bot, db, monkeypatch):
+    HD.link(db, PASS_TG, 3)
     monkeypatch.setenv("HOTEL_SEARCH", "off")
-    bot.text("add_passengers_start", DRIVER_TG)
-    assert bot.last()[2] is None
-
-
-def _open_list(bot):
-    bot.text("add_passengers_start", DRIVER_TG)
-    bot.press(DRIVER_TG, "hp:open")
-    return bot.user_data[DRIVER_TG]["hp"]
-
-
-def _tick(bot, uid, name_or_i):
-    st = bot.user_data[uid]["hp"]
-    i = st["names"].index(name_or_i) if isinstance(name_or_i, str) else name_or_i
-    return bot.press(uid, f"hp:t:{st['ver']}:{i}")
-
-
-def test_list_has_own_shift_roommate_first_no_drivers(bot):
-    st = _open_list(bot)
-    assert st["names"][0] == "Andrii Pylka" and st["flags"][0] == "🛏"
-    assert "Firuz Rasulov" not in st["names"], "ночная смена"
-    assert "Umar Mukharamov" not in st["names"], "водителей в пассажиры не предлагаем"
-    assert "Afsona Bovarova" not in st["names"], "соседний отель — отдельной кнопкой"
-    text = bot.last()[1]
-    assert "Candlewood" in text and "208" not in text
-
-
-def test_pick_two_confirm_and_write_through_the_usual_path(bot, db):
-    _open_list(bot)
-    st = bot.user_data[DRIVER_TG]["hp"]
-    _tick(bot, DRIVER_TG, "Andrii Pylka")
-    _tick(bot, DRIVER_TG, "Sadonsho Davlatshoev")
-    q = _tick(bot, DRIVER_TG, "Biloljon Yusupov")
-    assert q.alerts and "2" in q.alerts[0], "лимит 2 из отеля в неделю — третий не отмечается"
-    assert st["chosen"] == ["Andrii Pylka", "Sadonsho Davlatshoev"]
-
-    q = bot.press(DRIVER_TG, "hp:done")
-    assert "Andrii Pylka" in q.edits[-1][0]
-    q = bot.press(DRIVER_TG, "hp:ok")
-    assert "⏳" not in q.edits[-1][0] and "Andrii Pylka" in q.edits[-1][0]
-
-    assert bot.h.sheets.validated[-1] == (DRIVER_TG, ["Andrii Pylka", "Sadonsho Davlatshoev"])
-    assert bot.h.sheets.cards[DRIVER_TG] == ["Andrii Pylka", "Sadonsho Davlatshoev"]
-    assert HD.hotel_adds_used(db, DRIVER_TG) == 2
-    assert any("🏨" in title for title, _ in bot.admin)
-    # Приглашение закрыто: следующий текст — не имена пассажиров.
-    bot.text("add_passengers_input", DRIVER_TG, "спасибо")
-    assert bot.h.sheets.validated[-1][1] != ["спасибо"]
-
-
-def test_weekly_limit_blocks_the_list(bot, db):
-    HD.log_hotel_add(db, DRIVER_TG, "Maksim Zosimov", ["A B", "C D"])
-    bot.text("add_passengers_start", DRIVER_TG)
-    bot.press(DRIVER_TG, "hp:open")
-    assert "hp" not in bot.user_data[DRIVER_TG]
-    assert "7" in bot.last()[1] and "лимит" in bot.last()[1]
-
-
-def test_linked_passenger_is_told_and_can_say_no(bot, db):
-    HD.link(db, PASS_TG, 2)
-    _open_list(bot)
-    _tick(bot, DRIVER_TG, "Andrii Pylka")
-    bot.press(DRIVER_TG, "hp:done")
-    bot.press(DRIVER_TG, "hp:ok")
-    notice = [s for s in bot.sent if s[0] == PASS_TG]
-    assert notice and ("🙅 Я с ним не езжу", f"hn:{DRIVER_TG}") in buttons(notice[0][2])
-
-    q = bot.press(PASS_TG, f"hn:{DRIVER_TG}")
-    assert bot.h.sheets.cards[DRIVER_TG] == []
-    assert "Maksim Zosimov" in q.edits[-1][0]
-    assert any(s[0] == DRIVER_TG for s in bot.sent), "водитель узнаёт об откреплении"
-
-
-def test_someone_elses_list_is_stale(bot):
-    _open_list(bot)
-    bot.user_data[DRIVER2_TG] = bot.user_data[DRIVER_TG]
-    q = _tick(bot, DRIVER2_TG, 0)
-    assert q.alerts and bot.user_data[DRIVER_TG]["hp"]["chosen"] == []
+    q = bot.press(PASS_TG, "rq:1")
+    assert q.alerts == [t("hotel.unavailable")]
+    assert db.execute("SELECT count(*) FROM ride_request").fetchone()[0] == 0
 
 
 # ─────────────────────────── пассажир: опознание ───────────────────────────
@@ -333,7 +267,7 @@ def test_stranger_names_site_and_hotel_then_sees_drivers(bot, db):
     from phones import normalize
     assert normalize("7187152475") not in results[1], "телефон в выдаче по отелю не показываем"
     assert "📞" not in results[1]
-    assert ("🙋 Попроситься к Maksim Zosimov", "rq:1") in buttons(results[2])
+    assert ("🙋 Maksim Zosimov", "rq:1") in buttons(results[2])
     assert any("🔗" in title for title, _ in bot.admin)
 
 
@@ -394,38 +328,35 @@ def _ask(bot, db, driver_pid=1):
     return db.execute("SELECT id, status FROM ride_request ORDER BY id DESC LIMIT 1").fetchone()
 
 
-def test_request_reaches_driver_and_yes_adds(bot, db):
+def _status(db, rid):
+    return db.execute("SELECT status FROM ride_request WHERE id = %s", (rid,)).fetchone()[0]
+
+
+def test_request_notifies_driver_without_buttons(bot, db):
     rid, status = _ask(bot, db)
     assert status == "pending"
     to_driver = [s for s in bot.sent if s[0] == DRIVER_TG][-1]
     assert "Sadonsho Davlatshoev" in to_driver[1] and "Candlewood" in to_driver[1]
-    assert (f"ra:{rid}:y" in [d for _, d in buttons(to_driver[2])])
-
-    q = bot.press(DRIVER2_TG, f"ra:{rid}:y")
-    assert q.alerts, "чужой запрос не принять"
-    bot.press(DRIVER_TG, f"ra:{rid}:y")
-    assert bot.h.sheets.cards[DRIVER_TG] == ["Sadonsho Davlatshoev"]
-    assert HD.request_get(db, rid).status == "accepted"
-    assert any(s[0] == PASS_TG and "Maksim Zosimov" in s[1] for s in bot.sent)
-    q = bot.press(DRIVER_TG, f"ra:{rid}:y")
-    assert q.alerts and bot.h.sheets.cards[DRIVER_TG] == ["Sadonsho Davlatshoev"], "дважды не добавить"
-
-
-def test_decline_tells_passenger_and_cools_down(bot, db):
-    rid, _ = _ask(bot, db)
-    bot.press(DRIVER_TG, f"ra:{rid}:n")
-    assert HD.request_get(db, rid).status == "declined"
-    assert any(s[0] == PASS_TG and "не может" in s[1] for s in bot.sent)
+    assert t("btn.add_passengers") in to_driver[1], "водителю — как вписать самому"
+    assert to_driver[2] is None, "кнопки «добавить» у водителя нет"
+    assert "уведомление" in bot.last(PASS_TG)[1]
+    assert bot.h.sheets.cards[DRIVER_TG] == [], "сам запрос никого не вписывает"
     bot.press(PASS_TG, "rq:1")
-    assert "недавно отказал" in bot.last(PASS_TG)[1]
+    assert "уже писал" in bot.last(PASS_TG)[1]
+    assert db.execute("SELECT count(*) FROM ride_request").fetchone()[0] == 1
 
 
-def test_failed_add_is_reported_to_passenger(bot, db):
+def test_old_pick_and_answer_buttons_are_gone(bot, db):
     rid, _ = _ask(bot, db)
-    bot.h.sheets.refuse.add("Sadonsho Davlatshoev")
-    bot.press(DRIVER_TG, f"ra:{rid}:y")
-    assert HD.request_get(db, rid).status == "failed"
-    assert any(s[0] == PASS_TG and "не получилось" in s[1] for s in bot.sent)
+    gone = t("hotel.gone", button=t("btn.add_passengers"))
+    q = bot.press(DRIVER_TG, f"ra:{rid}:y")
+    assert q.alerts == [gone], "водителю — как вписать самому, а не «закрыт»"
+    assert q.markups == [None], "старые кнопки снимаются"
+    assert bot.h.sheets.cards[DRIVER_TG] == [] and _status(db, rid) == "pending"
+    q = bot.press(DRIVER_TG, "hp:open")
+    assert q.alerts == [gone] and q.markups == [None]
+    q = bot.press(DRIVER_TG, "hp:t:1:0")
+    assert q.alerts and bot.h.sheets.cards[DRIVER_TG] == []
 
 
 def test_forged_request_to_driver_outside_the_hotel(bot, db):
@@ -441,24 +372,96 @@ def test_driver_cannot_ask_another_driver(bot, db):
     assert "водитель" in bot.last(DRIVER2_TG)[1]
 
 
-def test_job_reminds_then_expires(bot, db):
+def _forbid_full(bot):
+    bot.h.sheets.cards[DRIVER_TG] = [f"P{i}" for i in range(6)]
+
+
+def _forbid_inactive(bot):
+    bot.h.sheets.drivers[DRIVER_TG].is_active = False
+
+
+def _forbid_blocked(bot):
+    bot.h.sheets.blocked.add("davlatshoev sadonsho")
+
+
+def _forbid_held(bot):
+    bot.h.sheets.held[DRIVER_TG] = {"davlatshoev sadonsho"}
+
+
+@pytest.mark.parametrize("forbid", [_forbid_full, _forbid_inactive, _forbid_blocked, _forbid_held])
+def test_forged_request_meets_the_same_checks_as_the_list(bot, db, forbid):
+    """Кнопку «🙋» можно подделать: полная машина, неактивный водитель,
+    запрет админа и открепление от этого водителя — уведомления нет."""
+    forbid(bot)
+    HD.link(db, PASS_TG, 3)
+    bot.press(PASS_TG, "rq:1")
+    assert db.execute("SELECT count(*) FROM ride_request").fetchone()[0] == 0
+    assert not [s for s in bot.sent if s[0] == DRIVER_TG]
+    assert bot.last(PASS_TG)[1] == t("hreq.not_available")
+
+
+def test_odd_digits_in_a_button_are_ignored(bot, db):
+    HD.link(db, PASS_TG, 3)
+    n = len(bot.replies)
+    bot.press(PASS_TG, "rq:\u00b2")
+    assert len(bot.replies) == n and not bot.sent
+
+
+def test_failed_delivery_does_not_use_up_the_day(bot, db):
+    """Водитель заблокировал бота: запрос 'failed', пассажиру — «напиши
+    сам», и суточный лимит такие запросы не тратят."""
+    HD.link(db, PASS_TG, 3)
+    bot.unreachable.add(DRIVER_TG)
+    for _ in range(HD.REQ_PER_DAY + 1):
+        bot.press(PASS_TG, "rq:1")
+        assert bot.last(PASS_TG)[1] == t("hreq.failed_delivery")
+    assert {r[0] for r in db.execute("SELECT status FROM ride_request")} == {"failed"}
+    bot.unreachable.clear()
+    bot.press(PASS_TG, "rq:1")
+    assert "уведомление" in bot.last(PASS_TG)[1]
+
+
+def test_neighbour_driver_is_not_told_the_hotel(bot, db):
+    """Название отеля — проверка личности: водителю из соседнего отеля его
+    не пишем, своему — пишем (ему по пути)."""
+    db.execute("UPDATE hotel_stay SET hotel_id = 2 WHERE person_id = 5")  # Umar → Best Western
+    HD.link(db, PASS_TG, 3)
+    bot.press(PASS_TG, "rq:5")
+    to_umar = [s for s in bot.sent if s[0] == DRIVER2_TG][-1][1]
+    assert "Sadonsho Davlatshoev" in to_umar
+    assert t("hsearch.nearby") in to_umar and "Candlewood" not in to_umar
+
+
+def test_driver_without_account_in_db_cannot_take_a_name(bot, db):
+    """Водитель из листа, у которого в базе ещё нет telegram_id, не
+    назовётся пассажиром через поиск по отелю (ревью 12/30)."""
+    db.execute("UPDATE person SET telegram_id = NULL WHERE id = 5")
+    bot.text("find_driver_start", DRIVER2_TG)
+    assert bot.text("search_name", DRIVER2_TG, "Andrii Pylka") != HH.ST_HOTEL_SITE
+    assert HD.link_owner(db, 2) is None
+
+
+def test_job_expires_quietly(bot, db):
     rid, _ = _ask(bot, db)
+    sent = len(bot.sent)
     db.execute("UPDATE ride_request SET created_at = now() - interval '7 hours'")
     asyncio.run(bot.h.hotel_requests_job(bot.ctx(0)))
-    assert any(s[0] == DRIVER_TG and "⏰" in s[1] for s in bot.sent)
+    assert _status(db, rid) == "pending" and len(bot.sent) == sent, "напоминаний нет"
     db.execute("UPDATE ride_request SET created_at = now() - interval '25 hours'")
     asyncio.run(bot.h.hotel_requests_job(bot.ctx(0)))
-    assert HD.request_get(db, rid).status == "expired"
-    assert any(s[0] == PASS_TG and "не ответил" in s[1] for s in bot.sent)
+    assert _status(db, rid) == "expired" and len(bot.sent) == sent, "и сообщений об истечении"
+    bot.press(PASS_TG, "rq:1")
+    assert "уведомление" in bot.last(PASS_TG)[1], "через сутки можно написать снова"
 
 
 def test_help_mentions_hotels_only_when_loaded(bot, db):
     bot.text("help_command", PASS_TG)
-    assert t("btn.hotel_pick") in bot.last()[1]
+    assert t("help.hotels") in bot.last()[1]
+    assert "Выбрать из отеля" not in bot.last()[1]
     db.execute("DELETE FROM hotel_import_run")
     bot.h._hotels_cache = None
     bot.text("help_command", PASS_TG)
-    assert t("btn.hotel_pick") not in bot.last()[1]
+    assert t("help.hotels") not in bot.last()[1]
 
 
 def test_known_person_without_hotel_gets_no_hotel_button(bot, db):
@@ -473,71 +476,19 @@ def test_known_person_without_hotel_gets_no_hotel_button(bot, db):
 
 # ─────────────────────────── правки по ревью 12/29 ───────────────────────────
 
-def test_typed_name_from_the_shown_list_counts_as_a_hotel_add(bot, db):
-    """Открыл список, закрыл и вписал руками — всё равно добавление из отеля."""
-    HD.link(db, PASS_TG, 2)
-    _open_list(bot)
-    bot.press(DRIVER_TG, "hp:x")
-    bot.text("add_passengers_start", DRIVER_TG)
-    bot.text("add_passengers_input", DRIVER_TG, "Andrii Pylka")
-    assert bot.h.sheets.cards[DRIVER_TG] == ["Andrii Pylka"]
-    assert HD.hotel_adds_used(db, DRIVER_TG) == 1
-    assert any("руками" in title for title, _ in bot.admin)
-    assert any(s[0] == PASS_TG and f"hn:{DRIVER_TG}" in [d for _, d in buttons(s[2])]
-               for s in bot.sent), "привязанный узнаёт и может сказать «не езжу»"
 
-
-def test_typed_name_never_shown_is_an_ordinary_add(bot, db):
-    bot.text("add_passengers_start", DRIVER_TG)
-    bot.text("add_passengers_input", DRIVER_TG, "Biloljon Yusupov")
-    assert bot.h.sheets.cards[DRIVER_TG] == ["Biloljon Yusupov"]
-    assert HD.hotel_adds_used(db, DRIVER_TG) == 0
-
-
-def test_old_list_message_cannot_tick_a_new_list(bot):
-    st = _open_list(bot)
-    old_ver = st["ver"]
-    bot.press(DRIVER_TG, "hp:area")           # список собран заново
-    assert bot.user_data[DRIVER_TG]["hp"]["ver"] != old_ver
-    q = bot.press(DRIVER_TG, f"hp:t:{old_ver}:0")
-    assert q.alerts and bot.user_data[DRIVER_TG]["hp"]["chosen"] == []
-
-
-def test_expired_list_is_stale(bot):
-    _open_list(bot)
-    bot.user_data[DRIVER_TG]["hp"]["at"] -= HH._STATE_TTL + 1
-    q = _tick(bot, DRIVER_TG, 0)
-    assert q.alerts
-
-
-def test_double_press_on_the_same_page_is_not_an_error(bot, monkeypatch):
-    from telegram.error import BadRequest
-    _open_list(bot)
-
-    async def same(self, text, reply_markup=None):
-        raise BadRequest("Message is not modified: specified new message content is the same")
-    monkeypatch.setattr(Query, "edit_message_text", same)
-    n = len(bot.replies)
-    bot.press(DRIVER_TG, "hp:back")
-    assert len(bot.replies) == n, "без «что-то пошло не так»"
-
-
-def test_list_shown_is_logged(bot, db):
-    _open_list(bot)
-    assert HD.shown_recently(db, DRIVER_TG, ["Andrii Pylka", "Firuz Rasulov"]) == ["Andrii Pylka"]
-
-
-def test_not_riding_holds_the_pair(bot, db, monkeypatch):
+def test_old_not_riding_button_changes_nothing(bot, db, monkeypatch):
+    """«🙅» снимала пассажира и ставила запрет на пару по одному нажатию:
+    поддельным нажатием конкурент уводил чужого пассажира (ревью 12/30)."""
     from db import holds
     held = []
-    monkeypatch.setattr(holds, "add", lambda tg, name, **kw: held.append((tg, name, kw["by"])))
+    monkeypatch.setattr(holds, "add", lambda *a, **kw: held.append(a))
     HD.link(db, PASS_TG, 2)
-    _open_list(bot)
-    _tick(bot, DRIVER_TG, "Andrii Pylka")
-    bot.press(DRIVER_TG, "hp:done")
-    bot.press(DRIVER_TG, "hp:ok")
-    bot.press(PASS_TG, f"hn:{DRIVER_TG}")
-    assert held == [(DRIVER_TG, "Andrii Pylka", f"passenger:{PASS_TG}")]
+    bot.h.sheets.cards[DRIVER_TG] = ["Andrii Pylka"]
+    q = bot.press(PASS_TG, f"hn:{DRIVER_TG}")
+    assert held == [] and bot.h.sheets.cards[DRIVER_TG] == ["Andrii Pylka"]
+    assert q.alerts == [t("hotel.gone_leave", button=t("btn.leave_carpool"))]
+    assert q.markups == [None] and not bot.admin
 
 
 def test_known_account_cannot_take_a_second_name(bot, db):
@@ -583,14 +534,6 @@ def test_neighbour_hotel_name_is_not_shown(bot, db):
     assert "📍 соседний отель" in results[1] and "Best Western" not in results[1]
 
 
-def test_district_list_shows_no_hotel_names(bot):
-    _open_list(bot)
-    bot.press(DRIVER_TG, "hp:area")
-    st = bot.user_data[DRIVER_TG]["hp"]
-    assert "Afsona Bovarova" in st["names"]
-    assert all("Best Western" not in f for f in st["flags"])
-
-
 def test_long_car_field_is_trimmed(bot, db):
     bot.h.sheets.drivers[DRIVER_TG].car = "Camry " * 100
     HD.link(db, PASS_TG, 3)
@@ -606,52 +549,6 @@ def test_results_failure_falls_back_to_the_old_search(bot, db, monkeypatch):
     assert "🏙 По городу" in labels(bot.last()[2])
 
 
-def test_accept_closes_the_other_requests(bot, db):
-    HD.link(db, PASS_TG, 3)
-    bot.press(PASS_TG, "rq:1")
-    bot.press(PASS_TG, "rq:5")
-    r1, r5 = [r[0] for r in db.execute("SELECT id FROM ride_request ORDER BY id")]
-    bot.press(DRIVER_TG, f"ra:{r1}:y")
-    assert HD.request_get(db, r1).status == "accepted"
-    assert HD.request_get(db, r5).status == "canceled"
-    db.execute("UPDATE ride_request SET created_at = now() - interval '7 hours'")
-    asyncio.run(bot.h.hotel_requests_job(bot.ctx(0)))
-    assert not any(s[0] == DRIVER2_TG and "⏰" in s[1] for s in bot.sent)
-
-
-def test_accept_when_already_riding_with_someone(bot, db):
-    rid, _ = _ask(bot, db)
-    bot.h.sheets.cards[DRIVER2_TG] = ["Sadonsho Davlatshoev"]
-    bot.press(DRIVER_TG, f"ra:{rid}:y")
-    assert HD.request_get(db, rid).status == "canceled"
-    assert bot.h.sheets.cards[DRIVER_TG] == []
-    assert "уже едет" in bot.last(DRIVER_TG)[1]
-
-
-def test_unlinked_request_cannot_be_accepted(bot, db):
-    rid, _ = _ask(bot, db)
-    HD.revoke_link(db, "Sadonsho Davlatshoev", "admin:1")
-    q = bot.press(DRIVER_TG, f"ra:{rid}:y")
-    assert q.alerts and bot.h.sheets.cards[DRIVER_TG] == []
-
-
-def test_crash_while_adding_marks_the_request_failed(bot, db, monkeypatch):
-    rid, _ = _ask(bot, db)
-
-    def boom(*a, **k):
-        raise RuntimeError("sheets down")
-    monkeypatch.setattr(bot.h.sheets, "validate_passengers", boom)
-    bot.press(DRIVER_TG, f"ra:{rid}:y")
-    assert HD.request_get(db, rid).status == "failed"
-    assert any(s[0] == PASS_TG and "не получилось" in s[1] for s in bot.sent)
-
-
-def test_request_counts_toward_the_weekly_limit(bot, db):
-    rid, _ = _ask(bot, db)
-    bot.press(DRIVER_TG, f"ra:{rid}:y")
-    assert HD.hotel_adds_used(db, DRIVER_TG) == 1
-
-
 def test_kill_switch_stops_old_buttons(bot, db, monkeypatch):
     HD.link(db, PASS_TG, 3)
     monkeypatch.setenv("HOTEL_SEARCH", "off")
@@ -663,21 +560,9 @@ def test_kill_switch_stops_old_buttons(bot, db, monkeypatch):
 def test_requests_expire_even_when_switched_off(bot, db, monkeypatch):
     rid, _ = _ask(bot, db)
     monkeypatch.setenv("HOTEL_SEARCH", "off")
-    db.execute("UPDATE ride_request SET created_at = now() - interval '7 hours'")
-    asyncio.run(bot.h.hotel_requests_job(bot.ctx(0)))
-    assert not any(s[0] == DRIVER_TG and "⏰" in s[1] for s in bot.sent)
     db.execute("UPDATE ride_request SET created_at = now() - interval '25 hours'")
     asyncio.run(bot.h.hotel_requests_job(bot.ctx(0)))
-    assert HD.request_get(db, rid).status == "expired"
-
-
-def test_job_skips_reminder_for_someone_already_riding(bot, db):
-    rid, _ = _ask(bot, db)
-    bot.h.sheets.cards[DRIVER2_TG] = ["Sadonsho Davlatshoev"]
-    db.execute("UPDATE ride_request SET created_at = now() - interval '7 hours'")
-    asyncio.run(bot.h.hotel_requests_job(bot.ctx(0)))
-    assert HD.request_get(db, rid).status == "canceled"
-    assert not any(s[0] == DRIVER_TG and "⏰" in s[1] for s in bot.sent)
+    assert _status(db, rid) == "expired"
 
 
 def test_linked_person_cannot_be_unlinked_from_another_account(bot, db):
@@ -699,6 +584,57 @@ def test_same_named_hotels_get_distinct_buttons(bot, db):
     bot.text("search_name", STRANGER_TG, "Sadonsho Davlatshoev")
     bot.text("hotel_site", STRANGER_TG, "Brownsville")
     shown = labels(bot.last()[2])
-    assert "Candlewood (Harlingen)" in shown and "Candlewood (San Benito)" in shown
-    assert bot.text("hotel_pick", STRANGER_TG, "Candlewood (Harlingen)") == H.ST_SEARCH_MODE
+    assert "Candlewood · Harlingen" in shown and "Candlewood · San Benito" in shown
+    assert bot.text("hotel_pick", STRANGER_TG, "Candlewood · Harlingen") == H.ST_SEARCH_MODE
     assert HD.whoami(db, STRANGER_TG).full_name == "Sadonsho Davlatshoev"
+
+
+def test_same_label_hotels_differ_by_street_and_one_per_row(bot, db):
+    db.execute("UPDATE hotel SET city = 'Harlingen', address = '4319 S Expressway 83, Harlingen'"
+               " WHERE id = 1")
+    db.execute("INSERT INTO hotel (site_id, name, address, city, area) VALUES"
+               " ('BROWNSVILLE', 'Candlewood', '205 US-77 Frontage Rd, Harlingen', 'Harlingen', 'south')")
+    bot.text("find_driver_start", STRANGER_TG)
+    bot.text("search_name", STRANGER_TG, "Sadonsho Davlatshoev")
+    bot.text("hotel_site", STRANGER_TG, "Brownsville")
+    kb = bot.last()[2].keyboard
+    assert all(len(row) == 1 for row in kb), "по одному отелю в строке"
+    shown = labels(bot.last()[2])
+    assert "Candlewood · Harlingen (4319 S Expressway 83)" in shown
+    assert "Candlewood · Harlingen (205 US-77 Frontage Rd)" in shown
+    assert bot.text("hotel_pick", STRANGER_TG,
+                    "Candlewood · Harlingen (4319 S Expressway 83)") == H.ST_SEARCH_MODE
+    assert HD.whoami(db, STRANGER_TG).full_name == "Sadonsho Davlatshoev"
+
+
+def test_typed_full_name_and_padded_label(bot, db):
+    """Набранное руками полное название тоже принимается, а пробелы вокруг
+    ручной подписи не делают кнопку ненажимаемой."""
+    db.execute("UPDATE hotel SET label = '  Кэндлвуд ' WHERE id = 1")
+    bot.text("find_driver_start", STRANGER_TG)
+    bot.text("search_name", STRANGER_TG, "Sadonsho Davlatshoev")
+    bot.text("hotel_site", STRANGER_TG, "Brownsville")
+    assert "Кэндлвуд" in labels(bot.last()[2])
+    assert bot.text("hotel_pick", STRANGER_TG, "  candlewood ") == H.ST_SEARCH_MODE
+    assert HD.whoami(db, STRANGER_TG).full_name == "Sadonsho Davlatshoev"
+
+
+def test_labels_differing_only_by_case_are_told_apart():
+    hotels = [(1, "Motel 6", "Harlingen", "Motel 6 · Harlingen", "1 A St, Harlingen"),
+              (2, "MOTEL 6", "Harlingen", "MOTEL 6 · Harlingen", "2 B St, Harlingen")]
+    assert H.BotHandlers._hotel_labels(hotels) == {"Motel 6 · Harlingen (1 A St)": 1,
+                                                   "MOTEL 6 · Harlingen (2 B St)": 2}
+    assert H.BotHandlers._hotel_names(hotels) == {}, "одинаковое название — неоднозначно"
+    same_street = [h[:4] + ("1 A St",) for h in hotels]
+    out = H.BotHandlers._hotel_labels(same_street)
+    assert len({k.casefold() for k in out}) == 2 and sorted(out.values()) == [1, 2]
+
+
+def test_manual_label_wins(bot, db):
+    db.execute("UPDATE hotel SET label = 'Кэндлвуд' WHERE id = 1")
+    bot.text("find_driver_start", STRANGER_TG)
+    bot.text("search_name", STRANGER_TG, "Sadonsho Davlatshoev")
+    bot.text("hotel_site", STRANGER_TG, "Brownsville")
+    shown = labels(bot.last()[2])
+    assert "Кэндлвуд" in shown and "Candlewood" not in shown
+    assert bot.text("hotel_pick", STRANGER_TG, "кэндлвуд") == H.ST_SEARCH_MODE

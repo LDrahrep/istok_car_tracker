@@ -60,7 +60,8 @@ def test_latin_locales_have_no_russian():
 
 def test_translations_are_not_copies_of_english():
     """Ключ есть, симметрия цела, а текст так и остался английским."""
-    same_on_purpose = {"btn.no"}  # испанское «❌ No» пишется как английское
+    same_on_purpose = {"btn.no",       # испанское «❌ No» пишется как английское
+                       "btn.hreq_ask"}  # «🙋 {name}» — слов нет, только имя
     for name, loc in (("es", es), ("tg", tg), ("uz", uz)):
         copied = sorted(k for k in loc.STRINGS
                         if loc.STRINGS[k] == en.STRINGS[k] and k not in same_on_purpose)
@@ -72,7 +73,8 @@ def test_tajik_is_not_left_in_russian():
 
     Зато в таджикском алфавите нет ы, щ, ь, ц: они выдают забытый русский текст.
     """
-    copied = [k for k in tg.STRINGS if tg.STRINGS[k] == ru.STRINGS[k]]
+    copied = [k for k in tg.STRINGS if tg.STRINGS[k] == ru.STRINGS[k]
+              and k != "btn.hreq_ask"]  # «🙋 {name}» — слов нет, только имя
     assert not copied, f"не переведено (tg): {copied}"
     leftovers = [k for k, v in tg.STRINGS.items() if re.search(r"[ыщьц]", v, re.I)]
     assert not leftovers, f"русские буквы в таджикской локали: {leftovers}"
