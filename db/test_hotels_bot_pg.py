@@ -77,10 +77,6 @@ def town(conn):
     return conn
 
 
-def names(cands):
-    return [c.full_name for c in cands]
-
-
 # ─────────────────────────── опознание и привязка ───────────────────────────
 
 def test_whoami_driver_link_and_stranger(conn):
@@ -126,50 +122,6 @@ def test_stay_of_only_brownsville(conn):
     assert H.stay_of(conn, 2, DAY) is None
 
 
-def test_linked_accounts_for_notice(conn):
-    H.link(conn, 777, 2)
-    assert H.linked_accounts(conn, ["pylka andrii", "Sadonsho Davlatshoev"]) == {"pylka andrii": 777}
-
-
-# ─────────────────────────── кого предложить водителю ───────────────────────────
-
-def test_driver_sees_own_shift_roommate_first(town):
-    cands = H.driver_candidates(town, 1, DRIVER_TG, DAY)
-    assert names(cands)[0] == "Andrii Pylka" and cands[0].roommate
-    assert "Firuz Rasulov" not in names(cands), "ночная смена дневному водителю не нужна"
-    assert "Afsona Bovarova" not in names(cands), "соседний отель — отдельной кнопкой"
-
-
-def test_hidden_blocked_stale_kept_newcomer(town):
-    cands = {c.full_name: c for c in H.driver_candidates(town, 1, DRIVER_TG, DAY)}
-    assert "Alpamyshova Chynara" not in cands, "под запретом"
-    assert "Umedjon Islomov" not in cands, "заехал давно и 40 дней без отметок"
-    assert cands["Biloljon Yusupov"].new, "заехал 3 дня назад — новичок с 🆕"
-
-
-def test_unlink_hold_hides_only_from_that_driver(town):
-    town.execute("INSERT INTO unlink_hold (driver_tg, name_key, full_name)"
-                 " VALUES (%s, 'davlatshoev sadonsho', 'Sadonsho Davlatshoev')", (DRIVER_TG,))
-    assert "Sadonsho Davlatshoev" not in names(H.driver_candidates(town, 1, DRIVER_TG, DAY))
-    assert "Sadonsho Davlatshoev" in names(H.driver_candidates(town, 5, 5002, DAY))
-
-
-def test_own_passengers_hidden_others_marked(town):
-    town.execute("INSERT INTO carpool (ride_date, driver_id, passenger_id, seat, source) VALUES"
-                 " (%s, 1, 2, 1, 'bot'), (%s, 5, 3, 1, 'bot')", (DAY, DAY))
-    cands = {c.full_name: c for c in H.driver_candidates(town, 1, DRIVER_TG, DAY)}
-    assert "Andrii Pylka" not in cands, "уже едет с этим водителем"
-    assert cands["Sadonsho Davlatshoev"].taken_by == "Umar Mukharamov"
-
-
-def test_area_list_is_separate(town):
-    assert names(H.driver_candidates(town, 1, DRIVER_TG, DAY, area=True)) == ["Afsona Bovarova"]
-
-
-def test_driver_without_stay_gets_nothing(conn):
-    assert H.driver_candidates(conn, 1, DRIVER_TG, DAY) == []
-
-
 # ─────────────────────────── водители для пассажира ───────────────────────────
 
 def test_passenger_sees_drivers_of_hotel_then_area(town):
@@ -189,14 +141,6 @@ def test_passenger_does_not_see_other_shift_or_stale_drivers(town):
 
 # ─────────────────────────── лимиты ───────────────────────────
 
-def test_hotel_adds_counted_per_driver(conn):
-    H.log_hotel_add(conn, DRIVER_TG, "Maksim Zosimov", ["Andrii Pylka", "Sadonsho Davlatshoev"])
-    H.log_hotel_add(conn, 5002, "Umar Mukharamov", ["Afsona Bovarova"])
-    assert H.hotel_adds_used(conn, DRIVER_TG) == 2
-    conn.execute("UPDATE audit_log SET happened_at = now() - interval '8 days'"
-                 " WHERE (details->>'driver_tg')::bigint = %s", (DRIVER_TG,))
-    assert H.hotel_adds_used(conn, DRIVER_TG) == 0
-
 
 def test_request_limits(conn):
     assert H.request_refusal(conn, 2, 1) is None
@@ -204,9 +148,9 @@ def test_request_limits(conn):
     assert H.request_refusal(conn, 2, 1) == "hreq.already_sent"
     H.request_create(conn, 2, 777, 5, 5002)
     assert H.request_refusal(conn, 2, 3) == "hreq.too_many_pending"
-    assert H.request_close(conn, r1, "declined")
-    assert not H.request_close(conn, r1, "accepted"), "второй ответ не срабатывает"
-    assert H.request_refusal(conn, 2, 1) == "hreq.declined_recently"
+    assert H.request_close(conn, r1, "failed")
+    assert not H.request_close(conn, r1, "failed"), "закрытый не закрывается второй раз"
+    assert H.request_refusal(conn, 2, 1) is None
 
 
 def test_requests_per_day(conn):
@@ -216,18 +160,23 @@ def test_requests_per_day(conn):
     assert H.request_refusal(conn, 2, 8) == "hreq.too_many_today"
 
 
-def test_request_remind_once_then_expire(conn):
+def test_failed_requests_do_not_count_for_the_day(conn):
+    """Недоставленный запрос (водитель заблокировал бота) лимит не тратит."""
+    for _ in range(H.REQ_PER_DAY):
+        rid = H.request_create(conn, 2, 777, 1, DRIVER_TG)
+        H.request_close(conn, rid, "failed")
+    assert H.request_refusal(conn, 2, 3) is None
+
+
+def test_requests_expire_after_a_day(conn):
     rid = H.request_create(conn, 2, 777, 1, DRIVER_TG)
-    assert H.requests_due(conn) == ([], [])
     conn.execute("UPDATE ride_request SET created_at = now() - interval '7 hours'")
-    remind, expired = H.requests_due(conn)
-    assert [r.id for r in remind] == [rid] and expired == []
-    assert H.requests_due(conn) == ([], []), "напоминание одно"
+    assert H.requests_expire(conn) == 0
     conn.execute("UPDATE ride_request SET created_at = now() - interval '25 hours'")
-    remind, expired = H.requests_due(conn)
-    assert remind == [] and [(r.id, r.status) for r in expired] == [(rid, "expired")]
-    req = H.request_get(conn, rid)
-    assert (req.passenger_name, req.driver_name) == ("Andrii Pylka", "Maksim Zosimov")
+    assert H.requests_expire(conn) == 1
+    assert H.requests_expire(conn) == 0
+    assert conn.execute("SELECT status FROM ride_request WHERE id = %s", (rid,)).fetchone()[0] == "expired"
+    assert H.request_refusal(conn, 2, 1) is None
 
 
 def test_admin_revokes_a_link(conn):

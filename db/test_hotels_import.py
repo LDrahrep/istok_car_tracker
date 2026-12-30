@@ -10,6 +10,7 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from db import hotels_import as hi  # noqa: E402
+from db.hotels import default_label  # noqa: E402
 
 TODAY = date(2026, 12, 29)
 H = ["#", "type", "room #", "dates", "status", "car", "notes", ""]
@@ -257,6 +258,36 @@ def test_apply_refuses_open_transaction(conn):
 ])
 def test_default_area(name, city, area):
     assert hi.default_area(name, city) == area
+
+
+@pytest.mark.parametrize("name,city,label", [
+    ("Candlewood Suites Harlingen By IHG", "Harlingen", "Candlewood · Harlingen"),
+    ("Best Western Casa Villa Suites", "Harlingen", "Best Western Casa Villa · Harlingen"),
+    ("Americas Best Value Inn Harlingen", "Harlingen", "Americas Best Value Inn · Harlingen"),
+    ("Motel 6 Harlingen, TX", "Harlingen", "Motel 6 · Harlingen"),
+    ("Americas Best Value Inn & Suites San Benito", "San Benito", "Americas Best Value Inn · San Benito"),
+    ("Quality Inn Harlingen", "Harlingen", "Quality Inn · Harlingen"),
+    ("Lone Star Inn - San Benito Los Indios", "San Benito", "Lone Star Inn · San Benito"),
+    ("Casa Rosa Inn", "Port Isabel", "Casa Rosa Inn · Port Isabel"),
+    ("Country Inn & Suites by Radisson, Harlingen", "Harlingen", "Country Inn · Harlingen"),
+    ("La Copa Inn Beach Hotel", "South Padre Island", "La Copa Inn · South Padre"),
+    ("Peninsula Island Resort & Spa", "South Padre Island", "Peninsula Island Resort · South Padre"),
+    ("Blue Bay Inn and Suites", "South Padre Island", "Blue Bay Inn · South Padre"),
+    ("South Padre Island Inn", "South Padre Island", "South Padre Island Inn"),
+    ("Guest Inn - San Benito/Harlingen", "San Benito", "Guest Inn · San Benito"),
+    ("Stay by the Sea Inn", "", "Stay by the Sea Inn"),
+    ("Hotel", "Harlingen", "Hotel · Harlingen"),
+    ("Candlewood", "", "Candlewood"),
+    # ревью 12/30: «and» только целым словом, и общее слово — не подпись
+    ("Padre Island Suites", "South Padre Island", "Padre Island · South Padre"),
+    ("Highland Suites", "Harlingen", "Highland · Harlingen"),
+    ("Grand Suites", "Harlingen", "Grand Suites · Harlingen"),
+    ("The Hotel Harlingen", "Harlingen", "The Hotel · Harlingen"),
+    ("Island Hotel", "South Padre Island", "Island Hotel · South Padre"),
+    ("Inn by the Sea", "South Padre Island", "Inn by the Sea · South Padre"),
+])
+def test_default_label(name, city, label):
+    assert default_label(name, city) == label
 
 
 def test_new_hotels_get_an_area_and_manual_area_is_kept(conn):

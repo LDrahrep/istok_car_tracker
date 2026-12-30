@@ -30,6 +30,7 @@ from typing import Optional
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from db.importer import name_key  # noqa: E402
+from db.hotels import default_label  # noqa: E402
 
 SITE = "BROWNSVILLE"
 CITIES = ("South Padre Island", "Port Isabel", "San Benito", "Harlingen", "Brownsville")
@@ -464,7 +465,7 @@ def apply(conn, p: Plan, *, source: str, actor: str, force: bool = False) -> dic
         run = cur.fetchone()[0]
         cur.execute("SELECT id, name, address, aliases FROM hotel WHERE site_id = %s", (SITE,))
         known = cur.fetchall()
-        ids, new_hotels, readdressed = [], [], []
+        ids, new_hotels, readdressed, new_labels = [], [], [], {}
         for h in p.hotels:
             alias = norm_header(h.header)
             hid = next((i for i, n, a, al in known
@@ -489,6 +490,7 @@ def apply(conn, p: Plan, *, source: str, actor: str, force: bool = False) -> dic
                             (SITE, h.name, h.address, h.city, default_area(h.name, h.city), [alias]))
                 hid = cur.fetchone()[0]
                 new_hotels.append(h.name)
+                new_labels[h.name] = default_label(h.name, h.city)
             cur.execute("UPDATE hotel SET aliases = array_append(aliases, %s)"
                         " WHERE id = %s AND NOT (%s = ANY(aliases))", (alias, hid, alias))
             cur.execute("UPDATE hotel SET is_active = true,"
@@ -508,7 +510,7 @@ def apply(conn, p: Plan, *, source: str, actor: str, force: bool = False) -> dic
         cur.execute("UPDATE hotel SET is_active = false WHERE is_active AND site_id = %s"
                     " AND NOT (id = ANY(%s))", (SITE, list(set(ids))))
         stats = {"run": run, "hotels": len(ids), "new_hotels": new_hotels,
-                 "readdressed": readdressed, "stays": len(p.stays),
+                 "readdressed": readdressed, "new_labels": new_labels, "stays": len(p.stays),
                  "matched": p.matched, "unmatched": len(p.unmatched), "gone": gone}
         cur.execute("UPDATE hotel_import_run SET finished_at = now(), hotels = %s, stays = %s,"
                     " matched = %s, unmatched = %s WHERE id = %s",
@@ -578,8 +580,9 @@ def main(argv=None) -> int:
         print("\nЗаписано:", json.dumps(stats, ensure_ascii=False))
         if stats["new_hotels"]:
             # Новый отель — проверить район: от него зависит выдача соседям.
-            print("\n⚠️  НОВЫЕ ОТЕЛИ (проверь район в таблице hotel):\n  • "
-                  + "\n  • ".join(stats["new_hotels"]))
+            print("\n⚠️  НОВЫЕ ОТЕЛИ (проверь район и подпись кнопки в таблице hotel):\n  • "
+                  + "\n  • ".join(f"{n} → кнопка «{stats['new_labels'].get(n, n)}»"
+                                    for n in stats["new_hotels"]))
         if stats["readdressed"]:
             print("\nАдрес обновлён по названию:\n  • " + "\n  • ".join(stats["readdressed"]))
     return 0

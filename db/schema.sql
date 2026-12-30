@@ -442,6 +442,12 @@ CREATE TABLE IF NOT EXISTS hotel (
     UNIQUE (name, address)
 );
 
+-- Короткая подпись кнопки выбора отеля («Candlewood · Harlingen»): полные
+-- названия на телефоне обрезаются, и два Americas Best Value Inn выглядят
+-- одинаково. Пусто — подпись строится из названия и города
+-- (db.hotels.default_label); заданную руками импорт не трогает.
+ALTER TABLE hotel ADD COLUMN IF NOT EXISTS label text NOT NULL DEFAULT '';
+
 -- Каждая синхронизация листа — строка: «откуда взялось проживание» и
 -- «сколько имён не сопоставилось» видно без логов Railway.
 CREATE TABLE IF NOT EXISTS hotel_import_run (

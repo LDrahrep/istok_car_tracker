@@ -229,7 +229,10 @@ class BotHandlers(HotelMixin):
             keyboard = [
                 [b("btn.become_driver"), b("btn.add_passengers")],
                 [b("btn.my_record"), b("btn.remove_passenger")],
-                [b("btn.find_driver"), b("btn.leave_carpool")],
+                # Отдельными строками: два в ряд узбекское «🚶 Haydovchim
+                # bilan…» обрезалось до «с моим водителем…» без отрицания.
+                [b("btn.find_driver")],
+                [b("btn.leave_carpool")],
                 [b("btn.stop_being_driver")],
             ]
 
@@ -601,7 +604,8 @@ class BotHandlers(HotelMixin):
         context.user_data["driver_city"] = city
         context.user_data["driver_state"] = state
         kb = ReplyKeyboardMarkup(
-            [[button("btn.skip", tg_id)]], resize_keyboard=True, one_time_keyboard=True,
+            [[button("btn.skip", tg_id)], [button("btn.cancel", tg_id)]],
+            resize_keyboard=True, one_time_keyboard=True,
         )
         await self._reply(update, t("driver.ask_phone", tg_id=tg_id), reply_markup=kb)
         return ST_DRIVER_PHONE
@@ -627,7 +631,7 @@ class BotHandlers(HotelMixin):
                     update,
                     t("driver.phone_invalid", tg_id=tg_id),
                     reply_markup=ReplyKeyboardMarkup(
-                        [[button("btn.skip", tg_id)]],
+                        [[button("btn.skip", tg_id)], [button("btn.cancel", tg_id)]],
                         resize_keyboard=True, one_time_keyboard=True,
                     ),
                 )
@@ -847,15 +851,7 @@ class BotHandlers(HotelMixin):
                 f"driver_tgid={tg_id} removed={shift_removed}", update,
             )
 
-        # Живёт в отеле Brownsville — под приглашением кнопка «🏨 Выбрать из
-        # отеля»; вписать имена руками можно по-прежнему.
-        offer = await self._driver_hotel_offer(tg_id)
-        context.user_data["ap_open"] = True
-        await self._reply(
-            update,
-            prefix + t("passengers.enter", tg_id=tg_id),
-            **({"reply_markup": offer} if offer else {}),
-        )
+        await self._reply(update, prefix + t("passengers.enter", tg_id=tg_id))
         return ST_ADD_PASSENGERS
 
     # Коды причин → текст. Подсказка про самостоятельное открепление
@@ -915,20 +911,13 @@ class BotHandlers(HotelMixin):
 
     async def add_passengers_input(self, update, context):
         tg_id = update.effective_user.id
-        if context.user_data.get("ap_open") is False:
-            # Приглашение уже закрыто выбором из отеля: этот текст — не имена.
-            context.user_data.pop("ap_open", None)
-            await self.unknown(update, context)
-            return ConversationHandler.END
         names = split_passenger_names(update.effective_message.text)
         nxt, _added, _driver = await self._add_names(update, context, tg_id, names)
         return nxt
 
-    async def _add_names(self, update, context, tg_id: int, names: list[str],
-                         source: str = "text"):
+    async def _add_names(self, update, context, tg_id: int, names: list[str]):
         """Записать пассажиров водителю: проверка, слияние со списком, запись,
-        ответ водителю. Один путь для ручного ввода, выбора из отеля (source=
-        'hotel') и ответа на «🙋 Попроситься» (source='request').
+        ответ водителю.
 
         → (следующее состояние диалога, кого добавили, имя водителя).
         """
@@ -1085,14 +1074,8 @@ class BotHandlers(HotelMixin):
                       f"\nNew: {', '.join(new_names)}")
         if threshold is not None:
             admin_text += f"\nПорог {threshold} набран — водителю сообщено"
-        title = {"hotel": "Passengers updated 🏨 из отеля",
-                 "request": "Passengers updated 🙋 по запросу"}.get(source, "Passengers updated")
-        await self.log_admin(context, title, admin_text, update)
+        await self.log_admin(context, "Passengers updated", admin_text, update)
         added = [n for n in new_names if n in merged and normalize_text(n) not in existing_norm]
-        try:
-            await self._hotel_after_add(context, update, tg_id, driver.name, added, source)
-        except Exception:  # noqa: BLE001 — пассажиры уже записаны
-            logger.exception("отели: разбор добавления не удался")
         return next_state, added, driver.name
 
     async def _send_threshold_notice(self, update, tg_id: int, name: str,
@@ -1385,19 +1368,8 @@ class BotHandlers(HotelMixin):
             return ST_ADMIN_TGID
 
         if is_button(txt, "btn.admin_mode_shift"):
-            await self._reply(
-                update,
-                t("admin.weekly_choose_shift", tg_id=uid),
-                reply_markup=ReplyKeyboardMarkup(
-                    [
-                        [button("btn.shift_day", uid)],
-                        [button("btn.shift_night", uid)],
-                        [button("btn.shift_meltech_day", uid)],
-                        [button("btn.shift_meltech_night", uid)],
-                    ],
-                    resize_keyboard=True,
-                ),
-            )
+            await self._reply(update, t("admin.weekly_choose_shift", tg_id=uid),
+                              reply_markup=self._admin_shift_kb(uid))
             return ST_ADMIN_SHIFT
 
         return ConversationHandler.END
@@ -1438,6 +1410,18 @@ class BotHandlers(HotelMixin):
         )
         return ConversationHandler.END
 
+    def _admin_shift_kb(self, uid: int) -> ReplyKeyboardMarkup:
+        return ReplyKeyboardMarkup(
+            [
+                [button("btn.shift_day", uid)],
+                [button("btn.shift_night", uid)],
+                [button("btn.shift_meltech_day", uid)],
+                [button("btn.shift_meltech_night", uid)],
+                [button("btn.cancel", uid)],
+            ],
+            resize_keyboard=True,
+        )
+
     async def admin_shift(self, update, context):
         txt = update.effective_message.text
         if is_button(txt, "btn.shift_day"):
@@ -1449,7 +1433,12 @@ class BotHandlers(HotelMixin):
         elif is_button(txt, "btn.shift_meltech_night"):
             shift = ShiftType.MELTECH_NIGHT
         else:
-            shift = ShiftType.DAY
+            # Раньше любой другой текст («отмена» руками, опечатка) рассылал
+            # проверку всем дневным водителям.
+            uid = update.effective_user.id
+            await self._reply(update, t("admin.weekly_choose_shift", tg_id=uid),
+                              reply_markup=self._admin_shift_kb(uid))
+            return ST_ADMIN_SHIFT
 
         values = self.sheets._values(self.config.DRIVERS_PASSENGERS_SHEET)
         headers = values[0]
@@ -1761,17 +1750,20 @@ class BotHandlers(HotelMixin):
         tg_id = update.effective_user.id
         txt = update.effective_message.text or ""
         low = txt.casefold()
+        # Вопрос — с клавиатурой из одной «Отмены»: иначе под рукой остаются
+        # «🏙 По городу / 🗺 По штату», и нажатое «По штату» читалось как город.
+        only_cancel = ReplyKeyboardMarkup([[button("btn.cancel", tg_id)]], resize_keyboard=True)
         if is_button(txt, "btn.by_city") or any(
                 w in low for w in ("город", "city", "ciudad", "шаҳр", "шахр", "shahar")):
             context.user_data["search_mode"] = "city"
-            await self._reply(update, t("search.ask_city", tg_id=tg_id))
+            await self._reply(update, t("search.ask_city", tg_id=tg_id), reply_markup=only_cancel)
         elif is_button(txt, "btn.by_state") or any(
                 w in low for w in ("штат", "state", "estado", "shtat")):
             context.user_data["search_mode"] = "state"
-            await self._reply(update, t("search.ask_state", tg_id=tg_id))
+            await self._reply(update, t("search.ask_state", tg_id=tg_id), reply_markup=only_cancel)
         elif is_button(txt, "btn.by_hotel") and context.user_data.pop("hs_offer", False):
             # Чтобы показать отель, нужно знать, кто это: имя, потом объект.
-            await self._reply(update, t("search.ask_name", tg_id=tg_id))
+            await self._reply(update, t("search.ask_name", tg_id=tg_id), reply_markup=only_cancel)
             return ST_SEARCH_NAME
         else:
             await self._reply(update, t("search.choose_mode", tg_id=tg_id))
@@ -1826,7 +1818,7 @@ class BotHandlers(HotelMixin):
         # у одного водителя там оказался список пассажиров. Показываем
         # только то, что разобралось как номер.
         # В выдаче по отелю телефона нет (решение 12/29): соседям хватает
-        # t.me и кнопки «🙋 Попроситься».
+        # t.me и кнопки «🙋».
         phone = normalize_phone(d.phone) if show_phone else ""
         if phone:
             contact.append(f"📞 {phone}")
