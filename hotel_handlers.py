@@ -246,11 +246,9 @@ class HotelMixin:
             return await self._search_for(update, context, person.person_id,
                                           person.full_name, person.site, None)
         if blocked:
-            # Блок закрывает привязку, а не список: список объекта и так
-            # получает любой по «Моего отеля нет в списке» (ревью 12/30).
-            return await self._search_for(update, context, person.person_id,
-                                          person.full_name, person.site, None,
-                                          prefix=t("hsearch.blocked", tg_id=uid))
+            # Блок закрывает весь поиск до завтра, и список смены тоже
+            # (решение пользователя 12/30: «блокировку поиска не отключаем»).
+            return await self._search_end(update, context, t("hsearch.blocked", tg_id=uid))
         context.user_data["hs"] = {"pid": person.person_id, "name": person.full_name,
                                    "site": person.site, "at": time.time()}
         await self._reply(update, t("hsearch.ask_site", tg_id=uid),
@@ -330,8 +328,7 @@ class HotelMixin:
         try:
             if (await self._hdb(HD.link_blocked, uid)
                     or await self._hdb(HD.person_link_blocked, pid)):
-                return await self._search_for(update, context, pid, st["name"], HD.SITE, None,
-                                              prefix=t("hsearch.blocked", tg_id=uid))
+                return await self._search_end(update, context, t("hsearch.blocked", tg_id=uid))
             stay = await self._hdb(HD.stay_of, pid, _today())
             right = stay is not None and stay.hotel_id == hid
             owner = await self._hdb(HD.link_owner, pid) if right else None
@@ -355,8 +352,7 @@ class HotelMixin:
                     f"назвался {st['name']}: не тот отель"
                     + (" — имя заморожено на сутки (промахи с разных аккаунтов)"
                        if name_blocked else ""), update)
-                return await self._search_for(update, context, pid, st["name"], HD.SITE, None,
-                                              prefix=t("hsearch.blocked", tg_id=uid))
+                return await self._search_end(update, context, t("hsearch.blocked", tg_id=uid))
             await self._reply(update, t("hsearch.wrong_hotel", tg_id=uid),
                               reply_markup=self._hotel_keyboard(uid, labels))
             return ST_HOTEL_PICK

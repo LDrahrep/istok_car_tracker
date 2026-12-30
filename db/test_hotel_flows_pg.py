@@ -283,10 +283,9 @@ def test_wrong_hotel_twice_pauses_linking(bot, db):
     assert bot.text("hotel_pick", STRANGER_TG, "Best Western") == END
     assert HD.whoami(db, STRANGER_TG) is None
     assert any("Промахи" in title for title, _ in bot.admin)
-    # Блок закрывает привязку, а не список смены (ревью 12/30).
+    # Блок закрывает весь поиск, список смены тоже (решение 12/30).
     text, markup = bot.last()[1], bot.last()[2]
-    assert text.startswith(t("hsearch.blocked")) and t("hsearch.site_header") in text
-    assert not getattr(markup, "inline_keyboard", None)
+    assert text == t("hsearch.blocked") and "Maksim Zosimov" not in text
     assert t("btn.find_driver") in labels(markup)
 
 
@@ -779,7 +778,9 @@ def test_site_list_groups_by_area_not_by_city(bot, db):
     assert "📍 Port Isabel\n" not in text and "Casa Rosa" not in text
 
 
-def test_blocked_account_still_gets_the_site_list(bot, db):
+def test_blocked_account_gets_no_search_until_tomorrow(bot, db):
+    """«Блокировку поиска не отключаем» (12/30): ни привязки, ни списка
+    смены — и под другим именем тоже."""
     _identify(bot, STRANGER_TG)
     bot.text("hotel_pick", STRANGER_TG, "La Copa")
     bot.text("hotel_pick", STRANGER_TG, "Best Western")
@@ -787,8 +788,8 @@ def test_blocked_account_still_gets_the_site_list(bot, db):
     bot.text("find_driver_start", STRANGER_TG)
     assert bot.text("search_name", STRANGER_TG, "Biloljon Yusupov") == END
     text, markup = bot.last()[1], bot.last()[2]
-    assert text.startswith(t("hsearch.blocked")) and "Maksim Zosimov" in text
-    assert not getattr(markup, "inline_keyboard", None) and HD.whoami(db, STRANGER_TG) is None
+    assert text == t("hsearch.blocked") and "Maksim Zosimov" not in text
+    assert t("btn.find_driver") in labels(markup) and HD.whoami(db, STRANGER_TG) is None
 
 
 def test_stale_search_starts_over(bot, db):
@@ -873,11 +874,10 @@ def test_ready_check_retries_soon_after_a_failure(bot, db, monkeypatch):
 
 
 
-def test_name_frozen_while_picking_still_gets_the_site_list(bot, db, monkeypatch):
-    """Имя заморозили, пока человек выбирал отель: привязки нет, список есть."""
+def test_name_frozen_while_picking_gets_no_search(bot, db, monkeypatch):
+    """Имя заморозили, пока человек выбирал отель: ни привязки, ни списка."""
     _identify(bot, STRANGER_TG)
     monkeypatch.setattr(HD, "person_link_blocked", lambda conn, pid: True)
     assert bot.text("hotel_pick", STRANGER_TG, "Candlewood") == END
-    text = bot.last()[1]
-    assert text.startswith(t("hsearch.blocked")) and t("hsearch.site_header") in text
+    assert bot.last()[1] == t("hsearch.blocked")
     assert HD.whoami(db, STRANGER_TG) is None
