@@ -2827,6 +2827,79 @@ class BotHandlers(HotelMixin):
                 lines.append(f"  • {reason}: {count}")
         await self._reply(update, "\n".join(lines), reply_markup=self.kb_main(uid))
 
+    async def db_tabeli_job(self, context: ContextTypes.DEFAULT_TYPE):
+        """Раз в час: связь людей с Табелем по номеру и новички из Табеля.
+
+        Существующих людей не меняет (кроме пустого номера сотрудника).
+        В админ-чат пишет только о новом: кто добавлен и кто впервые отложен.
+        """
+        from datetime import datetime
+
+        from db import store, tabeli_api, tabeli_sync
+
+        cfg = self.config
+        if not store.enabled() or not getattr(cfg, "TABELI_SYNC", False) \
+                or not getattr(cfg, "TABELI_PASSWORD", ""):
+            return
+
+        def work():
+            api = tabeli_api.TabeliAPI(cfg.TABELI_URL, cfg.TABELI_PASSWORD)
+            with store._connect() as conn:
+                return tabeli_sync.run(api, conn, datetime.now(tabeli_sync.TZ))
+
+        try:
+            info = await asyncio.to_thread(work)
+        except tabeli_api.TabeliError as e:
+            logger.error("tabeli sync: Табель не ответил (%s)", e)
+            await self._tabeli_failed(context)
+            return
+        except Exception as e:  # noqa: BLE001 — без текста: в нём мог быть адрес базы
+            logger.error("tabeli sync: %s", type(e).__name__)
+            await self._tabeli_failed(context)
+            return
+        self._tabeli_failures = 0
+        logger.info("tabeli sync: связей %s, новых %s, отложено без сообщения %s",
+                    info["linked"], len(info["added"]), len(info["held_new"]))
+        text = tabeli_sync.report_text(info)
+        if not text or not cfg.ADMIN_CHAT_ID:
+            return
+        try:
+            for part in tabeli_sync.split_message(text):
+                await context.bot.send_message(chat_id=cfg.ADMIN_CHAT_ID, text=part)
+        except TelegramError as e:
+            logger.error("tabeli sync: сообщение в админ-чат не ушло: %s", type(e).__name__)
+            return
+        # Отложенных отмечаем только после отправки: не ушло — объявим через час.
+        held = [h.emp_uuid for h in info["held_new"]]
+        if held:
+            def mark():
+                with store._connect() as conn:
+                    tabeli_sync.mark_notified(conn, held)
+            try:
+                await asyncio.to_thread(mark)
+            except Exception as e:  # noqa: BLE001
+                logger.error("tabeli sync: отметка об отправке: %s", type(e).__name__)
+
+    _TABELI_ALERT_AFTER = 3
+
+    async def _tabeli_failed(self, context: ContextTypes.DEFAULT_TYPE) -> None:
+        """Счёт падений подряд; на третьем — одно сообщение в админ-чат.
+
+        Иначе синхронизация может молча стоять сутками: в логах Railway
+        ошибка есть, а новички из Табеля в бота не попадают.
+        """
+        n = getattr(self, "_tabeli_failures", 0) + 1
+        self._tabeli_failures = n
+        if n != self._TABELI_ALERT_AFTER or not self.config.ADMIN_CHAT_ID:
+            return
+        try:
+            await context.bot.send_message(
+                chat_id=self.config.ADMIN_CHAT_ID,
+                text=f"⚠️ Синхронизация с Табелем не проходит {n} часа подряд: новички "
+                     "из Табеля в бота не попадают. Причина в логах Railway (tabeli sync).")
+        except TelegramError as e:
+            logger.error("tabeli sync: оповещение не ушло: %s", type(e).__name__)
+
     async def db_roster_job(self, context: ContextTypes.DEFAULT_TYPE):
         """Ежедневная синхронизация ростера.
 

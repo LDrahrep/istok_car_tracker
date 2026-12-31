@@ -632,3 +632,19 @@ CREATE UNIQUE INDEX IF NOT EXISTS ride_request_open
     ON ride_request (passenger_id, driver_id) WHERE status = 'pending';
 CREATE INDEX IF NOT EXISTS ride_request_passenger_idx ON ride_request (passenger_id, created_at);
 CREATE INDEX IF NOT EXISTS ride_request_pending_idx ON ride_request (created_at) WHERE status = 'pending';
+
+-- ────────────────────────────────────────────────────────────────────────
+-- Новички из Табеля (12/31). Кого синхронизация не добавила сама: имя похоже
+-- на уже записанного человека или в Табеле два активных с одним именем.
+-- В админ-чат каждый уходит один раз (notified_at). decision — ответ админа:
+-- add — добавить, несмотря на похожего; skip — не добавлять и не напоминать.
+-- ────────────────────────────────────────────────────────────────────────
+CREATE TABLE IF NOT EXISTS tabeli_hold (
+    emp_uuid    text        PRIMARY KEY,
+    name        text        NOT NULL,
+    reason      text        NOT NULL,
+    candidates  text[]      NOT NULL DEFAULT '{}',
+    first_seen  timestamptz NOT NULL DEFAULT now(),
+    notified_at timestamptz,
+    decision    text        CHECK (decision IN ('add', 'skip'))
+);
