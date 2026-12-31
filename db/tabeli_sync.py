@@ -41,9 +41,13 @@ def _fold(raw: str) -> str:
     return "".join(ch for ch in s if not unicodedata.combining(ch))
 
 
+def _plain(raw: str) -> str:
+    return re.sub(r"[-‐]", " ", _fold(raw))
+
+
 def match_key(raw: str) -> str:
     """Ключ сопоставления с Табелем: без диакритики, дефис = пробел."""
-    return name_key(re.sub(r"[-‐]", " ", _fold(raw)))
+    return name_key(_plain(raw))
 
 
 def display_name(raw: str) -> str:
@@ -193,7 +197,10 @@ def plan_sync(employees: list[TabeliEmployee], marks: list[TabeliMark],
             if alike:
                 plan.held.append(Held(e.id, e.name, "look_alike", alike))
                 continue
-        full = display_name(e.name)
+        # Имя без диакритики и дефисов: так его пишет Car Bot (на проде 6 пар
+        # из 7), и строка Car Bot ляжет на эту же запись по name_key, а не
+        # заведёт второго человека.
+        full = display_name(_plain(e.name))
         shift = shift_from_marks(own) or (e.shift if e.shift in ("day", "night") else "unknown")
         plan.adds.append(NewPerson(e.id, full, name_key(full), shift, site[0], site[1]))
     return plan
@@ -212,12 +219,17 @@ def load_decisions(conn) -> dict[str, str]:
 
 
 def apply_sync(conn, plan: SyncPlan) -> dict:
-    """Записать план одной транзакцией. Возвращает, что реально изменилось."""
+    """Записать план одной транзакцией. Возвращает, что реально изменилось.
+
+    `held_new` — отложенные, о которых админ ещё не узнал: и впервые
+    отложенные, и те, чьё сообщение в прошлый раз не ушло. Отметку об
+    отправке ставит `mark_notified` после успешной отправки.
+    """
     from psycopg.types.json import Jsonb
 
     added: list[NewPerson] = []
     added_rows: list[list] = []
-    held_new: list[Held] = []
+    first_time: list[Held] = []
     with conn.transaction():
         linked = 0
         for person_id, emp in plan.links:
@@ -225,35 +237,50 @@ def apply_sync(conn, plan: SyncPlan) -> dict:
                                " WHERE id = %s AND emp_uuid IS NULL", (emp, person_id))
             linked += cur.rowcount
         for p in plan.adds:
+            # Без цели у ON CONFLICT: занятый номер сотрудника, как и занятое
+            # имя, пропускает строку, а не роняет весь прогон.
             row = conn.execute(
                 "INSERT INTO person (full_name, name_key, shift, current_site_id, site_since, emp_uuid)"
-                " VALUES (%s, %s, %s, %s, %s, %s) ON CONFLICT (name_key) DO NOTHING RETURNING id",
+                " VALUES (%s, %s, %s, %s, %s, %s) ON CONFLICT DO NOTHING RETURNING id",
                 (p.full_name, p.name_key, p.shift, p.site_id, p.site_since, p.emp_uuid)).fetchone()
             if row:
                 added.append(p)
                 added_rows.append([row[0], p.full_name, p.site_id, p.shift])
+        # Удаляем только решённых. Кто выпал из плана на час (Табель ответил
+        # пустым списком, неделя без отметок), остаётся — иначе следующий
+        # час объявил бы его заново.
         resolved = [e for _, e in plan.links] + [p.emp_uuid for p in added]
         conn.execute("DELETE FROM tabeli_hold WHERE emp_uuid = ANY(%s)", (resolved,))
-        conn.execute("DELETE FROM tabeli_hold WHERE decision IS NULL AND NOT (emp_uuid = ANY(%s))",
-                     ([h.emp_uuid for h in plan.held],))
         for h in plan.held:
             row = conn.execute(
-                "INSERT INTO tabeli_hold (emp_uuid, name, reason, candidates, notified_at)"
-                " VALUES (%s, %s, %s, %s, now())"
+                "INSERT INTO tabeli_hold (emp_uuid, name, reason, candidates)"
+                " VALUES (%s, %s, %s, %s)"
                 " ON CONFLICT (emp_uuid) DO UPDATE SET name = EXCLUDED.name,"
                 " reason = EXCLUDED.reason, candidates = EXCLUDED.candidates"
                 " RETURNING (xmax = 0)",
                 (h.emp_uuid, h.name, h.reason, list(h.candidates))).fetchone()
             if row[0]:            # вставка, а не обновление: человек отложен впервые
-                held_new.append(h)
-        if linked or added or held_new:
+                first_time.append(h)
+        if linked or added or first_time:
             conn.execute(
                 "INSERT INTO audit_log (actor, action, subject, details)"
                 " VALUES ('tabeli', 'tabeli_sync', %s, %s)",
-                (f"Табель: связей {linked}, новых {len(added)}, отложено {len(held_new)}",
+                (f"Табель: связей {linked}, новых {len(added)}, отложено {len(first_time)}",
                  Jsonb({"linked": linked, "added": added_rows,
-                        "held": [h.name for h in held_new]})))
+                        "held": [h.name for h in first_time]})))
+        held_new = [Held(r[0], r[1], r[2], tuple(r[3] or ())) for r in conn.execute(
+            "SELECT emp_uuid, name, reason, candidates FROM tabeli_hold"
+            " WHERE decision IS NULL AND notified_at IS NULL ORDER BY first_seen, emp_uuid")]
     return {"linked": linked, "added": added, "held_new": held_new}
+
+
+def mark_notified(conn, emp_uuids: list[str]) -> None:
+    """Отметить отложенных, о которых сообщение в админ-чат ушло."""
+    if not emp_uuids:
+        return
+    with conn.transaction():
+        conn.execute("UPDATE tabeli_hold SET notified_at = now()"
+                     " WHERE emp_uuid = ANY(%s) AND notified_at IS NULL", (list(emp_uuids),))
 
 
 # ─────────────────────────── прогон и сообщение ───────────────────────────
@@ -293,17 +320,29 @@ def report_text(info: dict) -> Optional[str]:
     if dups:
         lines += ["", f"⚠️ Не добавлены, в Табеле несколько активных с одним именем: {len(dups)}"]
         lines += [f"• {h.name}" for h in dups]
-    text = "\n".join(lines)
-    if len(text) <= _TG_LIMIT:
-        return text
-    kept: list[str] = []
-    for i, line in enumerate(lines):
-        tail = f"… и ещё {len(lines) - i}"
-        if len("\n".join(kept + [line, tail])) > _TG_LIMIT:
-            return "\n".join(kept + [tail])
-        kept.append(line)
-    return "\n".join(kept)
+    return "\n".join(lines)
 
+
+def split_message(text: str, limit: int = _TG_LIMIT) -> list[str]:
+    """Разбить сообщение на части не длиннее limit по границам строк."""
+    parts: list[str] = []
+    buf: list[str] = []
+    size = -1                                 # длина "\n".join(buf)
+    for line in text.split("\n"):
+        while len(line) > limit:              # строка длиннее лимита — режем её
+            if buf:
+                parts.append("\n".join(buf))
+                buf, size = [], -1
+            parts.append(line[:limit])
+            line = line[limit:]
+        if buf and size + 1 + len(line) > limit:
+            parts.append("\n".join(buf))
+            buf, size = [], -1
+        buf.append(line)
+        size += 1 + len(line)
+    if buf:
+        parts.append("\n".join(buf))
+    return parts
 
 if __name__ == "__main__":
     import os
@@ -328,3 +367,4 @@ if __name__ == "__main__":
     print(f"отложено: {len(plan.held)}")
     for h in plan.held:
         print(f"  ? {h.name} | {h.reason} | {', '.join(h.candidates)} | {h.emp_uuid}")
+

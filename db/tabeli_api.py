@@ -6,8 +6,10 @@
 from __future__ import annotations
 
 import json
+import unicodedata
 import urllib.error
 import urllib.request
+from collections import Counter
 from datetime import datetime
 from typing import Callable, Optional
 from zoneinfo import ZoneInfo
@@ -21,35 +23,85 @@ class TabeliError(Exception):
     """Табель недоступен или ответил ошибкой. Текст — только код или тип."""
 
 
-def parse_employees(raw: list[dict]) -> list[TabeliEmployee]:
+NAME_MAX = 100
+
+
+def clean_name(raw) -> str:
+    """Имя одной строкой: без управляющих и невидимых символов, не длиннее NAME_MAX.
+
+    Имя из Табеля уходит в базу и в админ-чат. Перевод строки в нём рисовал
+    бы в сообщении поддельные строки, U+202E переворачивал бы текст, а
+    \\x00 Postgres не принимает вовсе — и весь прогон падал бы каждый час.
+    """
     out = []
-    for e in raw or []:
+    for ch in str(raw or ""):
+        cat = unicodedata.category(ch)
+        if cat == "Cf":                      # невидимые: U+200B, U+202E, BOM
+            continue
+        out.append(" " if cat in ("Cc", "Zl", "Zp") else ch)
+    return " ".join("".join(out).split())[:NAME_MAX].strip()
+
+
+def parse_employees(raw) -> list[TabeliEmployee]:
+    """Сотрудники Табеля; кривые записи пропускаются, а не роняют прогон.
+
+    Номер, встретившийся дважды, пропускается целиком: какая из двух записей
+    настоящая, отсюда не понять, а две записи с одним номером сломали бы
+    уникальность person.emp_uuid.
+    """
+    rows = [e for e in (raw if isinstance(raw, list) else []) if isinstance(e, dict)]
+    seen = Counter(str(e.get("id") or "").strip() for e in rows)
+    out = []
+    for e in rows:
+        emp_id, name = str(e.get("id") or "").strip(), clean_name(e.get("name"))
+        if not emp_id or seen[emp_id] > 1 or not name:
+            continue
         shift = e.get("shift") if e.get("shift") in ("day", "night") else ""
         active = e.get("active") in (1, True) and not e.get("removed")
-        out.append(TabeliEmployee(str(e.get("id") or ""), str(e.get("name") or ""), shift, active))
+        out.append(TabeliEmployee(emp_id, name, shift, active))
     return out
 
 
 def parse_marks(raw) -> list[TabeliMark]:
-    records = raw.get("records", []) if isinstance(raw, dict) else (raw or [])
+    records = raw.get("records") if isinstance(raw, dict) else raw
     out = []
-    for r in records:
+    for r in records if isinstance(records, list) else []:
+        if not isinstance(r, dict):
+            continue
         emp = r.get("employee_id")
         ts = r.get("timestamp")
         if not emp or ts is None:
             continue
+        try:
+            at = datetime.fromtimestamp(int(ts) / 1000, TZ)
+        except (TypeError, ValueError, OverflowError, OSError):
+            continue
         action = "in" if str(r.get("action") or "").lower().startswith("i") else "out"
-        at = datetime.fromtimestamp(int(ts) / 1000, TZ)
         out.append(TabeliMark(str(emp), at, action, str(r.get("location") or "")))
     return out
 
 
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Редирект не выполняется: urllib перенёс бы заголовок Authorization
+    на чужой адрес или на http, а вместе с ним токен админа Табеля."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise urllib.error.HTTPError(req.full_url, code, "redirect refused", headers, fp)
+
+
+def build_opener(*handlers) -> urllib.request.OpenerDirector:
+    return urllib.request.build_opener(NoRedirect(), *handlers)
+
+
 class TabeliAPI:
     def __init__(self, base_url: str, password: str,
-                 opener: Callable = urllib.request.urlopen, timeout: float = 60):
+                 opener: Optional[Callable] = None, timeout: float = 60):
+        if not base_url.lower().startswith("https://"):
+            # По http пароль ушёл бы открытым текстом, и так 24 раза в сутки.
+            raise TabeliError("TABELI_URL не https")
         self._base = base_url.rstrip("/")
         self._password = password
-        self._open = opener
+        self._open = opener or build_opener().open
         self._timeout = timeout
         self._token: Optional[str] = None
 

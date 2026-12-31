@@ -439,7 +439,7 @@ def merge_people(old_name: str, new_name: str) -> dict:
     with _connect() as conn:
         with conn.cursor() as cur:
             cur.execute(
-                "SELECT name_key, id, full_name, telegram_id FROM person"
+                "SELECT name_key, id, full_name, telegram_id, emp_uuid FROM person"
                 " WHERE name_key = ANY(%s)", ([old_key, new_key],),
             )
             rows = {r[0]: r for r in cur.fetchall()}
@@ -510,6 +510,25 @@ def merge_people(old_name: str, new_name: str) -> dict:
                     "UPDATE person SET telegram_id = %s, updated_at = now()"
                     " WHERE id = %s AND telegram_id IS NULL", (old_row[3], new_id),
                 )
+
+            # Номер сотрудника Табеля тоже уникален и тоже уходит на новую
+            # запись: иначе через час синхронизация с Табелем заведёт слитого
+            # человека заново. Если у новой записи свой номер, старый — вторая
+            # запись того же человека в Табеле: её запоминаем как «не добавлять».
+            if old_row[4] is not None:
+                cur.execute("UPDATE person SET emp_uuid = NULL WHERE id = %s", (old_id,))
+                if new_row[4] is None:
+                    cur.execute(
+                        "UPDATE person SET emp_uuid = %s, updated_at = now()"
+                        " WHERE id = %s AND emp_uuid IS NULL", (old_row[4], new_id),
+                    )
+                else:
+                    cur.execute(
+                        "INSERT INTO tabeli_hold (emp_uuid, name, reason, decision, notified_at)"
+                        " VALUES (%s, %s, 'merged', 'skip', now())"
+                        " ON CONFLICT (emp_uuid) DO UPDATE SET decision = 'skip'",
+                        (old_row[4], old_row[2]),
+                    )
 
             cur.execute("DELETE FROM person WHERE id = %s", (old_id,))
         conn.commit()

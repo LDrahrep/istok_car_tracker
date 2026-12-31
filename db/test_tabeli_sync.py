@@ -10,8 +10,9 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from db.tabeli_sync import (  # noqa: E402
     Held, NewPerson, PersonRow, TabeliEmployee, TabeliMark, display_name, looks_like,
-    match_key, plan_sync, report_text, shift_from_marks, site_from_marks,
+    match_key, plan_sync, report_text, shift_from_marks, site_from_marks, split_message,
 )
+from db.importer import name_key  # noqa: E402
 
 TZ = ZoneInfo("America/Chicago")
 
@@ -161,9 +162,27 @@ def test_report_text_lists_added_and_held():
     assert "• Amin Karimov" in text and "Ahmad Farid Hajezy" in text
 
 
-def test_report_text_truncates():
+def test_long_report_is_split_not_cut():
+    # Финальное ревью: обрезка «… и ещё N» теряла людей, а отмечены они были все.
     held = [Held(f"EMP-{i}", f"Long Name Number {i:03d}", "look_alike",
                  (f"Long Name Numbr {i:03d}",)) for i in range(300)]
     text = report_text({"linked": 0, "added": [], "held_new": held})
-    assert len(text) <= 4000
-    assert text.splitlines()[-1].startswith("… и ещё ")
+    parts = split_message(text)
+    assert len(parts) > 1 and all(len(p) <= 4000 for p in parts)
+    assert "\n".join(parts) == text
+    assert "Long Name Number 299" in text
+
+
+def test_split_message_cuts_an_overlong_line():
+    parts = split_message("x" * 9000)
+    assert [len(p) for p in parts] == [4000, 4000, 1000]
+
+
+def test_newcomer_name_folded_like_car_bot():
+    # Финальное ревью: в Табеле «Marilú García-Pérez», в Car Bot «Marilu Garcia Perez»
+    # (так в 6 парах из 7 на проде). Ключ новичка должен совпасть с ключом Car Bot,
+    # иначе строка Car Bot заводит второго человека.
+    marks = [_m("07:00", "in", emp="EMP-7")]
+    plan = plan_sync([_emp("EMP-7", "MARILÚ GARCÍA-PÉREZ")], marks, [], {})
+    assert [(p.full_name, p.name_key) for p in plan.adds] == [
+        ("Marilu Garcia Perez", name_key("Marilu Garcia Perez"))]

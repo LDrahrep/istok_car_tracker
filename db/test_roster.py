@@ -487,9 +487,9 @@ class _MergeCursor:
         assert sql.count("%s") == len(params), (
             f"{sql.count('%s')} плейсхолдеров, параметров {len(params)}: {' '.join(sql.split())[:80]}")
         s = " ".join(sql.split())
-        if s.startswith("SELECT name_key, id, full_name, telegram_id FROM person"):
-            self._all = [("adianov erdni", 1, "Erdni Adianov", None),
-                         ("adyanov erdni", 2, "Erdni Adyanov", None)]
+        if s.startswith("SELECT name_key, id, full_name, telegram_id, emp_uuid FROM person"):
+            self._all = [("adianov erdni", 1, "Erdni Adianov", None, "EMP-1"),
+                         ("adyanov erdni", 2, "Erdni Adyanov", None, "EMP-2")]
         elif s.startswith("SELECT count(*)"):
             self._one = (0,)
 
