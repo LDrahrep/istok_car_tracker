@@ -458,6 +458,16 @@ def build_app():
         )
         logger.info("Синхронизация ростера включена (каждый час)")
 
+        # Новички из Табеля: через три минуты после ростера из Car Bot, чтобы
+        # люди, только что пришедшие из листа, уже были в базе и не задвоились.
+        # Без TABELI_PASSWORD и TABELI_SYNC=1 задача ничего не делает.
+        app.job_queue.run_repeating(
+            handlers.db_tabeli_job,
+            interval=_dt.timedelta(hours=1),
+            first=_dt.timedelta(minutes=8),
+            name="hourly_tabeli_sync",
+        )
+
         # «🙋»: запрос закрывается через сутки (до этого тому же водителю
         # второй раз не написать). Напоминаний нет — у водителя нет кнопок.
         app.job_queue.run_repeating(

@@ -2827,6 +2827,43 @@ class BotHandlers(HotelMixin):
                 lines.append(f"  • {reason}: {count}")
         await self._reply(update, "\n".join(lines), reply_markup=self.kb_main(uid))
 
+    async def db_tabeli_job(self, context: ContextTypes.DEFAULT_TYPE):
+        """Раз в час: связь людей с Табелем по номеру и новички из Табеля.
+
+        Существующих людей не меняет (кроме пустого номера сотрудника).
+        В админ-чат пишет только о новом: кто добавлен и кто впервые отложен.
+        """
+        from datetime import datetime
+
+        from db import store, tabeli_api, tabeli_sync
+
+        cfg = self.config
+        if not store.enabled() or not getattr(cfg, "TABELI_SYNC", False) \
+                or not getattr(cfg, "TABELI_PASSWORD", ""):
+            return
+
+        def work():
+            api = tabeli_api.TabeliAPI(cfg.TABELI_URL, cfg.TABELI_PASSWORD)
+            with store._connect() as conn:
+                return tabeli_sync.run(api, conn, datetime.now(tabeli_sync.TZ))
+
+        try:
+            info = await asyncio.to_thread(work)
+        except tabeli_api.TabeliError as e:
+            logger.error("tabeli sync: Табель не ответил (%s)", e)
+            return
+        except Exception as e:  # noqa: BLE001 — без текста: в нём мог быть адрес базы
+            logger.error("tabeli sync: %s", type(e).__name__)
+            return
+        logger.info("tabeli sync: связей %s, новых %s, отложено впервые %s",
+                    info["linked"], len(info["added"]), len(info["held_new"]))
+        text = tabeli_sync.report_text(info)
+        if text and cfg.ADMIN_CHAT_ID:
+            try:
+                await context.bot.send_message(chat_id=cfg.ADMIN_CHAT_ID, text=text)
+            except TelegramError as e:
+                logger.error("tabeli sync: сообщение в админ-чат не ушло: %s", type(e).__name__)
+
     async def db_roster_job(self, context: ContextTypes.DEFAULT_TYPE):
         """Ежедневная синхронизация ростера.
 

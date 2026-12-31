@@ -43,6 +43,13 @@ class Config:
     USE_DB_READS: bool = os.getenv("USE_DB_READS", "").strip().lower() in (
         "1", "true", "yes", "да")
 
+    # Новички из Табеля (12/31): раз в час связь по номеру сотрудника и
+    # добавление новых. Без пароля или без TABELI_SYNC=1 задача молчит.
+    TABELI_URL: str = os.getenv("TABELI_URL", "https://tabeli.istokgroup.com")
+    TABELI_PASSWORD: str = os.getenv("TABELI_PASSWORD", "")
+    TABELI_SYNC: bool = os.getenv("TABELI_SYNC", "").strip().lower() in (
+        "1", "true", "yes", "да")
+
     PAGE_SIZE: int = int(os.getenv("PAGE_SIZE", "5"))
 
     STATE_FILE: str = os.getenv("STATE_FILE", "bot_state.json")

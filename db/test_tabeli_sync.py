@@ -10,7 +10,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from db.tabeli_sync import (  # noqa: E402
     Held, NewPerson, PersonRow, TabeliEmployee, TabeliMark, display_name, looks_like,
-    match_key, plan_sync, shift_from_marks, site_from_marks,
+    match_key, plan_sync, report_text, shift_from_marks, site_from_marks,
 )
 
 TZ = ZoneInfo("America/Chicago")
@@ -139,3 +139,31 @@ def test_shift_falls_back_to_tabeli_then_unknown():
     assert plan.adds[0].shift == "night"
     plan = plan_sync([_emp("EMP-9", "Danzan Garmaev", shift="")], marks, [], {})
     assert plan.adds[0].shift == "unknown"
+
+
+# ─────────────────────────── сообщение админу ───────────────────────────
+
+def test_report_text_none_when_nothing_new():
+    assert report_text({"linked": 5, "added": [], "held_new": []}) is None
+
+
+def test_report_text_lists_added_and_held():
+    added = [NewPerson("EMP-9", "Anatolii Fedorov", "anatolii fedorov", "day",
+                       "BROWNSVILLE", date(2026, 12, 30))]
+    held = [Held("EMP-5", "Ahamad Farid Hajezy", "look_alike", ("Ahmad Farid Hajezy",)),
+            Held("EMP-6", "Amin Karimov", "tabeli_dup", ("KARIMOV AMIN",))]
+    text = report_text({"linked": 0, "added": added, "held_new": held})
+    assert "🆕 Из Табеля добавлены в бота: 1" in text
+    assert "• Anatolii Fedorov — Brownsville, день" in text
+    assert "Если кто-то из них водитель, ему пока нужна строка в Car Bot." in text
+    assert "⚠️ Не добавлены, похожи на уже записанных: 1" in text
+    assert "• Ahamad Farid Hajezy ≈ Ahmad Farid Hajezy" in text
+    assert "• Amin Karimov" in text and "Ahmad Farid Hajezy" in text
+
+
+def test_report_text_truncates():
+    held = [Held(f"EMP-{i}", f"Long Name Number {i:03d}", "look_alike",
+                 (f"Long Name Numbr {i:03d}",)) for i in range(300)]
+    text = report_text({"linked": 0, "added": [], "held_new": held})
+    assert len(text) <= 4000
+    assert text.splitlines()[-1].startswith("… и ещё ")

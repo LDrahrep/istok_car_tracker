@@ -254,3 +254,77 @@ def apply_sync(conn, plan: SyncPlan) -> dict:
                  Jsonb({"linked": linked, "added": added_rows,
                         "held": [h.name for h in held_new]})))
     return {"linked": linked, "added": added, "held_new": held_new}
+
+
+# ─────────────────────────── прогон и сообщение ───────────────────────────
+
+_TG_LIMIT = 4000
+_SHIFT_RU = {"day": "день", "night": "ночь"}
+
+
+def run(api: "TabeliAPI", conn, now: datetime, *, apply: bool = True) -> dict:  # noqa: F821
+    """Один прогон: Табель → план → база. apply=False ничего не пишет."""
+    from datetime import timedelta
+
+    employees = api.employees()
+    marks = api.marks(now - timedelta(days=MARK_DAYS), now)
+    plan = plan_sync(employees, marks, load_persons(conn), load_decisions(conn))
+    if not apply:
+        return {"plan": plan}
+    return apply_sync(conn, plan)
+
+
+def report_text(info: dict) -> Optional[str]:
+    """Сообщение в админ-чат; None, если ничего нового."""
+    added, held = info.get("added") or [], info.get("held_new") or []
+    if not added and not held:
+        return None
+    lines: list[str] = []
+    if added:
+        lines.append(f"🆕 Из Табеля добавлены в бота: {len(added)}")
+        lines += [f"• {p.full_name} — {p.site_id.title()}, {_SHIFT_RU.get(p.shift, 'смена неизвестна')}"
+                  for p in added]
+        lines.append("Если кто-то из них водитель, ему пока нужна строка в Car Bot.")
+    alike = [h for h in held if h.reason == "look_alike"]
+    dups = [h for h in held if h.reason != "look_alike"]
+    if alike:
+        lines += ["", f"⚠️ Не добавлены, похожи на уже записанных: {len(alike)}"]
+        lines += [f"• {h.name} ≈ {', '.join(h.candidates)}" for h in alike]
+    if dups:
+        lines += ["", f"⚠️ Не добавлены, в Табеле несколько активных с одним именем: {len(dups)}"]
+        lines += [f"• {h.name}" for h in dups]
+    text = "\n".join(lines)
+    if len(text) <= _TG_LIMIT:
+        return text
+    kept: list[str] = []
+    for i, line in enumerate(lines):
+        tail = f"… и ещё {len(lines) - i}"
+        if len("\n".join(kept + [line, tail])) > _TG_LIMIT:
+            return "\n".join(kept + [tail])
+        kept.append(line)
+    return "\n".join(kept)
+
+
+if __name__ == "__main__":
+    import os
+    import sys
+
+    import psycopg
+
+    if sys.argv[1:] != ["--dry"]:
+        sys.exit("usage: python -m db.tabeli_sync --dry")
+    from db import tabeli_sync as ts          # тот же модуль, что видит tabeli_api
+    from db.tabeli_api import TabeliAPI
+
+    api = TabeliAPI(os.environ.get("TABELI_URL", "https://tabeli.istokgroup.com"),
+                    os.environ["TABELI_PASSWORD"])
+    with psycopg.connect(os.environ["DATABASE_URL"], connect_timeout=10) as conn:
+        conn.execute("SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY")
+        plan = ts.run(api, conn, datetime.now(ts.TZ), apply=False)["plan"]
+    print(f"связей: {len(plan.links)}")
+    print(f"новых: {len(plan.adds)}")
+    for p in plan.adds:
+        print(f"  + {p.full_name} | {p.site_id} | {p.shift} | с {p.site_since} | {p.emp_uuid}")
+    print(f"отложено: {len(plan.held)}")
+    for h in plan.held:
+        print(f"  ? {h.name} | {h.reason} | {', '.join(h.candidates)} | {h.emp_uuid}")
