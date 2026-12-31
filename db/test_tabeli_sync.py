@@ -9,7 +9,8 @@ from zoneinfo import ZoneInfo
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from db.tabeli_sync import (  # noqa: E402
-    TabeliMark, display_name, looks_like, match_key, shift_from_marks, site_from_marks,
+    Held, NewPerson, PersonRow, TabeliEmployee, TabeliMark, display_name, looks_like,
+    match_key, plan_sync, shift_from_marks, site_from_marks,
 )
 
 TZ = ZoneInfo("America/Chicago")
@@ -55,3 +56,86 @@ def test_site_from_latest_mark_and_first_date():
              _m("07:08", "in", "brownsville", date(2026, 12, 31))]
     assert site_from_marks(marks) == ("BROWNSVILLE", date(2026, 12, 30))
     assert site_from_marks([_m("07:00", "in", "memphis")]) is None
+
+
+# ─────────────────────────── план синхронизации ───────────────────────────
+
+FEDOROV_MARKS = [_m("18:47", "out", day=date(2026, 12, 30), emp="EMP-9"),
+                 _m("07:08", "in", day=date(2026, 12, 31), emp="EMP-9")]
+
+
+def _emp(eid, name, shift="day", active=True):
+    return TabeliEmployee(eid, name, shift, active)
+
+
+def test_links_unique_name_match():
+    plan = plan_sync([_emp("EMP-1", "SAIDMIRZOEV ERAJ")], [],
+                     [PersonRow(7, "Eraj Saidmirzoev", None)], {})
+    assert plan.links == [(7, "EMP-1")]
+    assert plan.adds == []
+
+
+def test_already_linked_number_is_not_added_after_rename():
+    marks = [_m("07:00", "in", emp="EMP-1")]
+    plan = plan_sync([_emp("EMP-1", "Freddy Castillo")], marks,
+                     [PersonRow(7, "Freddy Orozco", "EMP-1")], {})
+    assert plan.links == [] and plan.adds == [] and plan.held == []
+
+
+def test_adds_newcomer_with_marks():
+    plan = plan_sync([_emp("EMP-9", "ANATOLII FEDOROV")], FEDOROV_MARKS,
+                     [PersonRow(1, "Anatolii Dorenko", None)], {})
+    assert plan.adds == [NewPerson("EMP-9", "Anatolii Fedorov", "anatolii fedorov", "day",
+                                   "BROWNSVILLE", date(2026, 12, 30))]
+    assert plan.held == []
+
+
+def test_no_marks_no_add():
+    plan = plan_sync([_emp("EMP-9", "ANATOLII FEDOROV")], [], [], {})
+    assert plan.adds == [] and plan.held == []
+
+
+def test_inactive_no_add():
+    plan = plan_sync([_emp("EMP-9", "ANATOLII FEDOROV", active=False)], FEDOROV_MARKS, [], {})
+    assert plan.adds == [] and plan.held == []
+
+
+def test_look_alike_is_held():
+    marks = [_m("07:00", "in", emp="EMP-9")]
+    plan = plan_sync([_emp("EMP-9", "Ahamad Farid Hajezy")], marks,
+                     [PersonRow(3, "Ahmad Farid Hajezy", None)], {})
+    assert plan.adds == []
+    assert plan.held == [Held("EMP-9", "Ahamad Farid Hajezy", "look_alike", ("Ahmad Farid Hajezy",))]
+
+
+def test_decision_add_overrides_look_alike():
+    marks = [_m("07:00", "in", emp="EMP-9")]
+    plan = plan_sync([_emp("EMP-9", "Ahamad Farid Hajezy")], marks,
+                     [PersonRow(3, "Ahmad Farid Hajezy", None)], {"EMP-9": "add"})
+    assert [p.full_name for p in plan.adds] == ["Ahamad Farid Hajezy"]
+    assert plan.held == []
+
+
+def test_decision_skip_drops():
+    marks = [_m("07:00", "in", emp="EMP-9")]
+    plan = plan_sync([_emp("EMP-9", "Ahamad Farid Hajezy")], marks,
+                     [PersonRow(3, "Ahmad Farid Hajezy", None)], {"EMP-9": "skip"})
+    assert plan.adds == [] and plan.held == []
+
+
+def test_tabeli_duplicates_are_held_not_linked():
+    marks = [_m("07:00", "in", emp="EMP-1"), _m("07:00", "in", emp="EMP-2")]
+    emps = [_emp("EMP-1", "Amin Karimov"), _emp("EMP-2", "KARIMOV AMIN")]
+    plan = plan_sync(emps, marks, [], {})
+    assert plan.adds == []
+    assert {(h.emp_uuid, h.reason) for h in plan.held} == {("EMP-1", "tabeli_dup"), ("EMP-2", "tabeli_dup")}
+    plan = plan_sync(emps, marks, [PersonRow(5, "Amin Karimov", None)], {})
+    assert plan.links == [] and plan.adds == []
+
+
+def test_shift_falls_back_to_tabeli_then_unknown():
+    marks = [_m("06:54", "out", emp="EMP-9")]
+    plan = plan_sync([_emp("EMP-9", "Danzan Garmaev", shift="night")], marks, [], {})
+    assert plan.adds[0].shift == "night"
+    plan = plan_sync([_emp("EMP-9", "Danzan Garmaev", shift="")], marks, [], {})
+    assert plan.adds[0].shift == "unknown"

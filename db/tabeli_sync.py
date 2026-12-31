@@ -101,3 +101,99 @@ def site_from_marks(marks: list[TabeliMark]) -> Optional[tuple[str, date]]:
         return None
     first = min(m.at for m in marks if (m.location or "").lower() == last.location.lower())
     return site, first.astimezone(TZ).date()
+
+
+# ─────────────────────────── план синхронизации ───────────────────────────
+
+@dataclass(frozen=True)
+class TabeliEmployee:
+    id: str              # "EMP-…"
+    name: str
+    shift: str           # "day" | "night" | ""
+    active: bool
+
+
+@dataclass(frozen=True)
+class PersonRow:
+    id: int
+    full_name: str
+    emp_uuid: Optional[str]
+
+
+@dataclass(frozen=True)
+class NewPerson:
+    emp_uuid: str
+    full_name: str
+    name_key: str
+    shift: str
+    site_id: str
+    site_since: date
+
+
+@dataclass(frozen=True)
+class Held:
+    emp_uuid: str
+    name: str
+    reason: str          # "look_alike" | "tabeli_dup"
+    candidates: tuple[str, ...]
+
+
+@dataclass
+class SyncPlan:
+    links: list[tuple[int, str]]
+    adds: list[NewPerson]
+    held: list[Held]
+
+
+def plan_sync(employees: list[TabeliEmployee], marks: list[TabeliMark],
+              persons: list[PersonRow], decisions: dict[str, str]) -> SyncPlan:
+    """Что сделать с базой: кого связать по номеру, кого добавить, кого отложить.
+
+    Существующих людей план не меняет, кроме пустого номера сотрудника.
+    `decisions` — решения админа по отложенным: `add` | `skip`.
+    """
+    linked = {p.emp_uuid for p in persons if p.emp_uuid}
+    by_key: dict[str, list[PersonRow]] = {}
+    for p in persons:
+        by_key.setdefault(match_key(p.full_name), []).append(p)
+    active = [e for e in employees if e.active]
+    emp_keys = Counter(match_key(e.name) for e in active)
+    emp_names: dict[str, list[str]] = {}
+    for e in active:
+        emp_names.setdefault(match_key(e.name), []).append(e.name)
+    marks_by_emp: dict[str, list[TabeliMark]] = {}
+    for m in marks:
+        marks_by_emp.setdefault(m.employee_id, []).append(m)
+
+    plan = SyncPlan([], [], [])
+    for e in active:
+        if e.id in linked:
+            continue
+        key = match_key(e.name)
+        same = by_key.get(key, [])
+        if same:
+            # Тот же человек уже есть — только связь, и только однозначная.
+            if len(same) == 1 and emp_keys[key] == 1 and same[0].emp_uuid is None:
+                plan.links.append((same[0].id, e.id))
+                linked.add(e.id)
+            continue
+        decision = decisions.get(e.id)
+        if decision == "skip":
+            continue
+        own = marks_by_emp.get(e.id)
+        site = site_from_marks(own) if own else None
+        if not site:
+            continue
+        if decision != "add":
+            if emp_keys[key] > 1:
+                others = tuple(n for n in emp_names[key] if n != e.name)
+                plan.held.append(Held(e.id, e.name, "tabeli_dup", others))
+                continue
+            alike = tuple(p.full_name for p in persons if looks_like(e.name, p.full_name))
+            if alike:
+                plan.held.append(Held(e.id, e.name, "look_alike", alike))
+                continue
+        full = display_name(e.name)
+        shift = shift_from_marks(own) or (e.shift if e.shift in ("day", "night") else "unknown")
+        plan.adds.append(NewPerson(e.id, full, name_key(full), shift, site[0], site[1]))
+    return plan
