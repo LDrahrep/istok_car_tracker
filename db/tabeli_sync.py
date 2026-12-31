@@ -197,3 +197,60 @@ def plan_sync(employees: list[TabeliEmployee], marks: list[TabeliMark],
         shift = shift_from_marks(own) or (e.shift if e.shift in ("day", "night") else "unknown")
         plan.adds.append(NewPerson(e.id, full, name_key(full), shift, site[0], site[1]))
     return plan
+
+
+# ─────────────────────────── запись в базу ───────────────────────────
+
+def load_persons(conn) -> list[PersonRow]:
+    return [PersonRow(*r) for r in conn.execute(
+        "SELECT id, full_name, emp_uuid FROM person ORDER BY id").fetchall()]
+
+
+def load_decisions(conn) -> dict[str, str]:
+    return dict(conn.execute(
+        "SELECT emp_uuid, decision FROM tabeli_hold WHERE decision IS NOT NULL").fetchall())
+
+
+def apply_sync(conn, plan: SyncPlan) -> dict:
+    """Записать план одной транзакцией. Возвращает, что реально изменилось."""
+    from psycopg.types.json import Jsonb
+
+    added: list[NewPerson] = []
+    added_rows: list[list] = []
+    held_new: list[Held] = []
+    with conn.transaction():
+        linked = 0
+        for person_id, emp in plan.links:
+            cur = conn.execute("UPDATE person SET emp_uuid = %s, updated_at = now()"
+                               " WHERE id = %s AND emp_uuid IS NULL", (emp, person_id))
+            linked += cur.rowcount
+        for p in plan.adds:
+            row = conn.execute(
+                "INSERT INTO person (full_name, name_key, shift, current_site_id, site_since, emp_uuid)"
+                " VALUES (%s, %s, %s, %s, %s, %s) ON CONFLICT (name_key) DO NOTHING RETURNING id",
+                (p.full_name, p.name_key, p.shift, p.site_id, p.site_since, p.emp_uuid)).fetchone()
+            if row:
+                added.append(p)
+                added_rows.append([row[0], p.full_name, p.site_id, p.shift])
+        resolved = [e for _, e in plan.links] + [p.emp_uuid for p in added]
+        conn.execute("DELETE FROM tabeli_hold WHERE emp_uuid = ANY(%s)", (resolved,))
+        conn.execute("DELETE FROM tabeli_hold WHERE decision IS NULL AND NOT (emp_uuid = ANY(%s))",
+                     ([h.emp_uuid for h in plan.held],))
+        for h in plan.held:
+            row = conn.execute(
+                "INSERT INTO tabeli_hold (emp_uuid, name, reason, candidates, notified_at)"
+                " VALUES (%s, %s, %s, %s, now())"
+                " ON CONFLICT (emp_uuid) DO UPDATE SET name = EXCLUDED.name,"
+                " reason = EXCLUDED.reason, candidates = EXCLUDED.candidates"
+                " RETURNING (xmax = 0)",
+                (h.emp_uuid, h.name, h.reason, list(h.candidates))).fetchone()
+            if row[0]:            # вставка, а не обновление: человек отложен впервые
+                held_new.append(h)
+        if linked or added or held_new:
+            conn.execute(
+                "INSERT INTO audit_log (actor, action, subject, details)"
+                " VALUES ('tabeli', 'tabeli_sync', %s, %s)",
+                (f"Табель: связей {linked}, новых {len(added)}, отложено {len(held_new)}",
+                 Jsonb({"linked": linked, "added": added_rows,
+                        "held": [h.name for h in held_new]})))
+    return {"linked": linked, "added": added, "held_new": held_new}
